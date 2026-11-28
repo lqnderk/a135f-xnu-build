@@ -1,0 +1,583 @@
+diff --git a/iokit/Kernel/arm/SweetCPU.cpp b/iokit/Kernel/arm/SweetCPU.cpp
+--- a/iokit/Kernel/arm/SweetCPU.cpp
++++ b/iokit/Kernel/arm/SweetCPU.cpp
+@@ -19,12 +19,16 @@
+ #include <pexpert/pexpert.h>
+ 
+ extern "C" void sweet_secondary_entry(void);
++#if defined(ARM64_BOARD_CONFIG_A135F)
++extern "C" void a135f_send_self_ipi(void);
++#endif
+ extern "C" boolean_t sweet_cpu_signal_is_enabled(unsigned int cpu);
+ 
+ class SweetCPU;
+ static SweetCPU *sweet_cpus[MAX_CPUS];
+ static uint32_t sweet_cpus_registered;
+ 
++#if !defined(ARM64_BOARD_CONFIG_A135F)
+ /* SMCCC 1.0: x0 is the signed PSCI result; do not assume x1-x17 survive. */
+ static int32_t
+ sweet_psci_cpu_on(uint64_t target, uint64_t entry, uint64_t context)
+@@ -38,6 +42,7 @@
+ 	    "x14", "x15", "x16", "x17", "cc", "memory");
+ 	return (int32_t)x0;
+ }
++#endif
+ 
+ class SweetCPU : public IOCPU {
+ 	OSDeclareDefaultStructors(SweetCPU);
+@@ -73,9 +78,13 @@
+ 	if (*(const uint32_t *)reg->getBytesNoCopy() != cpu->phys_id) {
+ 		return false;
+ 	}
++#if defined(ARM64_BOARD_CONFIG_A135F)
++	if (cpu != topology->boot_cpu || topology->num_cpus != 1) {
++#else
+ 	/* MPIDR Aff1 = core: 0x000-0x500 A55, 0x600/0x700 A76 */
+ 	if (cpu->phys_id > 0x700 || (cpu->phys_id & 0xff) != 0 ||
+ 	    topology->num_cpus > SWEET_SMP_MAX_CPUS) {
++#endif
+ 		panic("SWEET CPU: invalid topology cpu=%u mpidr=0x%x count=%u",
+ 		    cpu->cpu_id, cpu->phys_id, topology->num_cpus);
+ 	}
+@@ -209,6 +218,12 @@
+ void
+ SweetCPU::signalCPU(IOCPU *target)
+ {
++#if defined(ARM64_BOARD_CONFIG_A135F)
++	if (target != this) {
++		panic("A135F: only the boot CPU is supported");
++	}
++	a135f_send_self_ipi();
++#else
+ 	const ml_topology_info_t *topology = ml_get_topology_info();
+ 	unsigned int logical = target->getCPUNumber();
+ 	if (logical >= topology->num_cpus) {
+@@ -227,11 +242,17 @@
+ 	__builtin_arm_dsb(DSB_ISHST);
+ 	__builtin_arm_wsr64("ICC_SGI1R_EL1", sgi);
+ 	__builtin_arm_isb(ISB_SY);
++#endif
+ }
+ 
+ kern_return_t
+ SweetCPU::startCPU(vm_offset_t start_paddr, vm_offset_t arg_paddr)
+ {
++#if defined(ARM64_BOARD_CONFIG_A135F)
++	(void)start_paddr;
++	(void)arg_paddr;
++	return KERN_NOT_SUPPORTED;
++#else
+ 	const ml_topology_cpu_t *cpu = &ml_get_topology_info()->cpus[getCPUNumber()];
+ 	/* cpu_start() passes NULL,NULL: x20/x21 are set by LowResetVectorBase. */
+ 	if (start_paddr != 0 || arg_paddr != 0 || cpu->phys_id == 0 ||
+@@ -249,6 +270,7 @@
+ 		panic("SWEET CPU: cpu=%u NOT alive: PSCI CPU_ON rc=%d", getCPUNumber(), rc);
+ 	}
+ 	return KERN_SUCCESS;
++#endif
+ }
+ 
+ void
+diff --git a/iokit/KernelConfigTables.cpp b/iokit/KernelConfigTables.cpp
+--- a/iokit/KernelConfigTables.cpp
++++ b/iokit/KernelConfigTables.cpp
+@@ -38,13 +38,21 @@
+     "   {"
+     "     'IOClass'         = SweetPlatformExpert;"
+     "     'IOProviderClass' = IOPlatformExpertDevice;"
++#if defined(ARM64_BOARD_CONFIG_A135F)
++    "     'IONameMatch'     = 'samsung,a135f';"
++#else
+     "     'IONameMatch'     = 'xiaomi,sweet';"
++#endif
+     "     'IOProbeScore'    = 10000:32;"
+     "   },"
+     "   {"
+     "     'IOClass'         = SweetCPU;"
+     "     'IOProviderClass' = IOPlatformDevice;"
++#if defined(ARM64_BOARD_CONFIG_A135F)
++    "     'IONameMatch'     = 'arm,cortex-a55';"
++#else
+     "     'IONameMatch'     = 'qcom,kryo470';"
++#endif
+     "     'IOProbeScore'    = 10000:32;"
+     "   },"
+     "   {"
+diff --git a/makedefs/MakeInc.def b/makedefs/MakeInc.def
+--- a/makedefs/MakeInc.def
++++ b/makedefs/MakeInc.def
+@@ -29,7 +29,7 @@
+ else ifneq ($(findstring _host,$(RC_ProjectName)),)
+ SUPPORTED_ARM64_MACHINE_CONFIGS = NONE
+ else
+-SUPPORTED_ARM64_MACHINE_CONFIGS = BCM2837 T6000 T8101 T8103 VMAPPLE SWEET
++SUPPORTED_ARM64_MACHINE_CONFIGS = BCM2837 T6000 T8101 T8103 VMAPPLE SWEET A135F
+ 
+ endif
+ 
+@@ -62,6 +62,7 @@
+ MACHINE_FLAGS_ARM64_VMAPPLE = -DARM64_BOARD_CONFIG_VMAPPLE              -march=armv8.5a
+ MACHINE_FLAGS_ARM64_BCM2837 = -DARM64_BOARD_CONFIG_BCM2837
+ MACHINE_FLAGS_ARM64_SWEET = -DARM64_BOARD_CONFIG_SWEET                -march=armv8.2-a+crypto
++MACHINE_FLAGS_ARM64_A135F = -DARM64_BOARD_CONFIG_SWEET -DARM64_BOARD_CONFIG_A135F -mcpu=cortex-a55
+ 
+ 
+ #
+@@ -261,7 +262,7 @@
+ export ARCH_STRING_FOR_CURRENT_MACHINE_CONFIG := $(shell echo $(CURRENT_ARCH_CONFIG) | tr A-Z a-z)
+ ifneq ($(filter arm64,$(ARCH_STRING_FOR_CURRENT_MACHINE_CONFIG)),)
+ # sweet's Cortex-A76/A55 have no pointer authentication: stay plain arm64
+-ifneq ($(CURRENT_MACHINE_CONFIG),SWEET)
++ifeq ($(filter SWEET A135F,$(CURRENT_MACHINE_CONFIG)),)
+ export ARCH_STRING_FOR_CURRENT_MACHINE_CONFIG := arm64e
+ endif
+ endif
+diff --git a/osfmk/arm64/Makefile b/osfmk/arm64/Makefile
+--- a/osfmk/arm64/Makefile
++++ b/osfmk/arm64/Makefile
+@@ -40,7 +40,8 @@
+ 	monotonic.h \
+ 	perfmon_arm64_regs.h \
+ 	proc_reg.h \
++	a135f_uart.h \
+ 	sweet_early.h \
+ 	asm.h \
+ 	tlb.h \
+ 	pal_hibernate.h
+diff --git a/osfmk/arm64/a135f_uart.h b/osfmk/arm64/a135f_uart.h
+new file mode 100644
+--- /dev/null
++++ b/osfmk/arm64/a135f_uart.h
+@@ -0,0 +1,21 @@
++#ifndef A135F_UART_H
++#define A135F_UART_H
++
++#include <stdint.h>
++
++#define A135F_UART_PA 0x13820000UL
++
++static inline int a135f_uart_put(uintptr_t base, uint8_t c)
++{
++    volatile const uint32_t *status = (volatile const uint32_t *)(base + 0x10);
++    volatile uint8_t *tx = (volatile uint8_t *)(base + 0x20);
++    for (unsigned attempts = 0; attempts < 100000; ++attempts) {
++        if (*status & (1u << 2)) {
++            *tx = c;
++            return 1;
++        }
++    }
++    return 0;
++}
++
++#endif
+diff --git a/osfmk/arm64/arm_vm_init.c b/osfmk/arm64/arm_vm_init.c
+--- a/osfmk/arm64/arm_vm_init.c
++++ b/osfmk/arm64/arm_vm_init.c
+@@ -1832,6 +1832,15 @@
+  * for a Normal-NC framebuffer alias that survives bootstrap TTBR0 teardown.
+  */
+ #define SWEET_EARLY_FB_VA (VM_MIN_KERNEL_ADDRESS + ARM_TT_L2_SIZE)
++#if defined(ARM64_BOARD_CONFIG_A135F)
++#define SWEET_EARLY_PA 0x12000000ULL
++#define SWEET_EARLY_ATTR CACHE_ATTRINDX_DISABLE
++#define SWEET_EARLY_OFFSET 0x1820000
++#else
++#define SWEET_EARLY_PA 0x9c000000ULL
++#define SWEET_EARLY_ATTR CACHE_ATTRINDX_WRITECOMB
++#define SWEET_EARLY_OFFSET 0
++#endif
+ 
+ static void
+ sweet_early_map_final(void)
+@@ -1843,9 +1852,9 @@
+ 	tt_entry_t *l2 = (tt_entry_t *)phystokv(l1 & ARM_TTE_TABLE_MASK);
+ 	tt_entry_t *slot = &l2[(va & ARM_TT_L2_INDEX_MASK) >> ARM_TT_L2_SHIFT];
+ 	assert(*slot == ARM_TTE_EMPTY);
+-	*slot = 0x9c000000ULL | ARM_TTE_VALID | ARM_TTE_TYPE_BLOCK |
++	*slot = SWEET_EARLY_PA | ARM_TTE_VALID | ARM_TTE_TYPE_BLOCK |
+ 	    ARM_TTE_BLOCK_SH(SH_OUTER_MEMORY) |
+-	    ARM_TTE_BLOCK_ATTRINDX(CACHE_ATTRINDX_WRITECOMB) |
++	    ARM_TTE_BLOCK_ATTRINDX(SWEET_EARLY_ATTR) |
+ 	    ARM_TTE_BLOCK_AF | ARM_TTE_BLOCK_PNX | ARM_TTE_BLOCK_NX;
+ 	__asm__ volatile("dsb ishst" ::: "memory");
+ }
+@@ -2190,7 +2199,7 @@
+ 
+ #if defined(SWEET)
+ 	/* The final TTBR1 is live; leave the outgoing VA=PA framebuffer alias. */
+-	sweet_early_relocate(SWEET_EARLY_FB_VA);
++	sweet_early_relocate(SWEET_EARLY_FB_VA + SWEET_EARLY_OFFSET);
+ #endif
+ 	set_mmu_ttb(invalid_ttep & TTBR_BADDR_MASK);
+ 
+diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -1861,23 +1861,34 @@
+ 	 * sweet: TrustZone owns GIC Group 0, so the timer and IPIs that other
+ 	 * ARM64 targets take as FIQs arrive here as Group 1 IRQs.
+ 	 */
++#if defined(ARM64_BOARD_CONFIG_A135F)
++	extern uint32_t a135f_irq_ack(void);
++	extern void a135f_irq_eoi(uint32_t);
++	uint32_t iar = a135f_irq_ack();
++	uint32_t intid = iar & 0x3ff;
++	const uint32_t timer_intid = 27;
++#define SWEET_IRQ_EOI(value) a135f_irq_eoi(value)
++#else
+ 	uint64_t iar = __builtin_arm_rsr64("ICC_IAR1_EL1");
+ 	uint32_t intid = (uint32_t)(iar & 0xFFFFFF);
++	const uint32_t timer_intid = sweet_vtimer_intid;
++#define SWEET_IRQ_EOI(value) __builtin_arm_wsr64("ICC_EOIR1_EL1", (value))
++#endif
+ 
+ 	if (intid >= 1020 && intid <= 1023) {
+ 		return; /* spurious */
+ 	}
+-	if (intid == sweet_vtimer_intid) {
++	if (intid == timer_intid) {
+ 		sleh_interrupt_handler_prologue(state, DBG_INTR_TYPE_TIMER);
+ 		cdp->cpu_decrementer = -1; /* Large */
+ 		INTERRUPT_MASKED_DEBUG_START(rtclock_intr, DBG_INTR_TYPE_TIMER);
+ 		rtclock_intr(TRUE);
+ 		INTERRUPT_MASKED_DEBUG_END();
+-		__builtin_arm_wsr64("ICC_EOIR1_EL1", iar);
++		SWEET_IRQ_EOI(iar);
+ 	} else if (intid < 16) {
+ 		sleh_interrupt_handler_prologue(state, DBG_INTR_TYPE_IPI);
+ 		/* Ack before handling so an IPI raised meanwhile is not lost */
+-		__builtin_arm_wsr64("ICC_EOIR1_EL1", iar);
++		SWEET_IRQ_EOI(iar);
+ 		__builtin_arm_isb(ISB_SY);
+ 		cpu_signal_handler();
+ 	} else {
+@@ -1888,8 +1899,9 @@
+ 			    cdp->interrupt_nub,
+ 			    intid);
+ 		}
+-		__builtin_arm_wsr64("ICC_EOIR1_EL1", iar);
+-	}
++		SWEET_IRQ_EOI(iar);
++	}
++#undef SWEET_IRQ_EOI
+ 	__builtin_arm_isb(ISB_SY);
+ #else
+ 	sleh_interrupt_handler_prologue(state, DBG_INTR_TYPE_OTHER);
+diff --git a/osfmk/arm64/start.s b/osfmk/arm64/start.s
+--- a/osfmk/arm64/start.s
++++ b/osfmk/arm64/start.s
+@@ -513,7 +513,22 @@
+ 	mov		x20, x0
+ 	mov		x21, #0
+ 
+-#if defined(SWEET)
++#if defined(ARM64_BOARD_CONFIG_A135F)
++	/* First physical UART marker: "X". Never wait indefinitely for TX. */
++	MOV64	x0, 0x13820000
++	mov		w1, #0x1000
++La135f_uart_wait:
++	ldr		w2, [x0, #0x10]
++	tbnz	w2, #2, La135f_uart_tx
++	subs	w1, w1, #1
++	b.ne	La135f_uart_wait
++	b		La135f_uart_done
++La135f_uart_tx:
++	mov		w2, #0x58
++	strb	w2, [x0, #0x20]
++	dsb		sy
++La135f_uart_done:
++#elif defined(SWEET)
+ 	/* Stage 0: white 64x32 band, no stack or page tables needed. */
+ 	MOV64	x0, (0x9c000000 + 2368 * 4320)
+ 	mov		w1, #-1
+@@ -686,8 +701,14 @@
+ 	 * SWEET uses 16K pages and all bring-up RAM is below 4GB, so the first
+ 	 * V=P L2 page is bootstrap_pagetables + 2*PGBYTES.
+ 	 */
++#if defined(ARM64_BOARD_CONFIG_A135F)
++	/* UART0 sits at offset 0x1820000 in this 32 MiB device block. */
++	MOV64	x10, 0x12000000
++	MOV64	x11, (ARM_TTE_TYPE_BLOCK | ARM_TTE_VALID | ARM_TTE_BLOCK_SH(SH_OUTER_MEMORY) | ARM_TTE_BLOCK_ATTRINDX(CACHE_ATTRINDX_DISABLE) | ARM_TTE_BLOCK_AF | ARM_TTE_BLOCK_PNX | ARM_TTE_BLOCK_NX)
++#else
+ 	MOV64	x10, 0x9c000000
+ 	MOV64	x11, (ARM_TTE_TYPE_BLOCK | ARM_TTE_VALID | ARM_TTE_BLOCK_SH(SH_OUTER_MEMORY) | ARM_TTE_BLOCK_ATTRINDX(CACHE_ATTRINDX_WRITECOMB) | ARM_TTE_BLOCK_AF | ARM_TTE_BLOCK_PNX | ARM_TTE_BLOCK_NX)
++#endif
+ 	orr		x11, x11, x10
+ 	and		x12, x10, #(ARM_TT_L2_INDEX_MASK)
+ 	lsr		x12, x12, #(ARM_TT_L2_SHIFT)
+diff --git a/osfmk/arm64/sweet_early.c b/osfmk/arm64/sweet_early.c
+--- a/osfmk/arm64/sweet_early.c
++++ b/osfmk/arm64/sweet_early.c
+@@ -11,6 +11,24 @@
+ #include <stdint.h>
+ #include <kern/misc_protos.h>
+ 
++#if defined(ARM64_BOARD_CONFIG_A135F)
++#include "a135f_uart.h"
++static uintptr_t early_uart = A135F_UART_PA;
++static unsigned int early_disabled, early_panicking;
++static unsigned int early_timeout;
++
++void
++sweet_early_putc(char c)
++{
++	if (early_disabled || early_timeout) {
++		return;
++	}
++	if ((c == '\n' && !a135f_uart_put(early_uart, '\r')) ||
++	    !a135f_uart_put(early_uart, (uint8_t)c)) {
++		early_timeout = 1;
++	}
++}
++#else
+ static volatile uint32_t *early_fb = (volatile uint32_t *)(uintptr_t)0x9c000000;
+ #define EARLY_FB early_fb
+ #define EARLY_WIDTH 1080u
+@@ -77,6 +95,7 @@
+ 	}
+ 	early_col++;
+ }
++#endif
+ 
+ static void
+ sweet_early_string(const char *s)
+@@ -92,6 +111,7 @@
+ 	if (early_disabled || stage > 20) {
+ 		return;
+ 	}
++#if !defined(ARM64_BOARD_CONFIG_A135F)
+ 	uint32_t color = 0xff00ff00u | ((stage & 7u) * 32u << 16);
+ 	for (unsigned int y = EARLY_HEIGHT - 32; y < EARLY_HEIGHT; y++) {
+ 		for (unsigned int x = stage * 48; x < (stage + 1) * 48; x++) {
+@@ -99,6 +119,7 @@
+ 		}
+ 	}
+ 	__asm__ volatile("dsb sy" ::: "memory");
++#endif
+ 	sweet_early_string("SWEET EARLY ");
+ 	if (stage >= 10) {
+ 		sweet_early_putc((char)('0' + stage / 10));
+@@ -129,9 +150,15 @@
+ sweet_early_relocate(uint64_t base)
+ {
+ 	sweet_early_mark(8, "leaving bootstrap TTBR0");
++#if defined(ARM64_BOARD_CONFIG_A135F)
++	early_uart = (uintptr_t)base;
++	__asm__ volatile("dsb sy" ::: "memory");
++	sweet_early_mark(9, "kernel UART VA live");
++#else
+ 	early_fb = (volatile uint32_t *)(uintptr_t)base;
+ 	__asm__ volatile("dsb sy" ::: "memory");
+ 	sweet_early_mark(9, "kernel framebuffer VA live");
++#endif
+ }
+ 
+ void
+diff --git a/pexpert/arm/pe_fiq.c b/pexpert/arm/pe_fiq.c
+--- a/pexpert/arm/pe_fiq.c
++++ b/pexpert/arm/pe_fiq.c
+@@ -222,6 +222,94 @@
+ 	__builtin_arm_isb(ISB_SY);
+ #endif /* SWEET */
+ }
++#elif defined(ARM64_BOARD_CONFIG_A135F)
++/* Adapted from ios-galaxy-s8 0086-a5xelte-gicv2-platform.patch. */
++#define A135F_VTIMER 27u
++#define A135F_SGI 1u
++static vm_offset_t gicd, gicc;
++
++static uint32_t
++a135f_gic_read(vm_offset_t base, unsigned offset)
++{
++	return *(volatile uint32_t *)(base + offset);
++}
++
++static void
++a135f_gic_write(vm_offset_t base, unsigned offset, uint32_t value)
++{
++	*(volatile uint32_t *)(base + offset) = value;
++}
++
++uint32_t a135f_irq_ack(void);
++void a135f_irq_eoi(uint32_t iar);
++void a135f_send_self_ipi(void);
++void a135f_gic_init(void);
++
++uint32_t
++a135f_irq_ack(void)
++{
++	return gicc ? a135f_gic_read(gicc, 0x00c) : 1023;
++}
++
++void
++a135f_irq_eoi(uint32_t iar)
++{
++	__builtin_arm_dsb(DSB_SY);
++	a135f_gic_write(gicc, 0x010, iar);
++}
++
++void
++a135f_send_self_ipi(void)
++{
++	__builtin_arm_dsb(DSB_ISHST);
++	a135f_gic_write(gicd, 0xf00, (2u << 24) | A135F_SGI);
++}
++
++void
++a135f_gic_init(void)
++{
++	if (gicd) {
++		return;
++	}
++	DTEntry entry;
++	const void *reg;
++	unsigned size;
++	if (SecureDTLookupEntry(NULL, "/arm-io/gic", &entry) != kSuccess ||
++	    SecureDTGetProperty(entry, "reg", &reg, &size) != kSuccess ||
++	    size != 4 * sizeof(uint64_t)) {
++		panic("A135F: missing GICv2 registers");
++	}
++	const uint64_t *r = reg;
++	const vm_offset_t soc = pe_arm_get_soc_base_phys();
++	if (soc != 0x10000000 || r[0] != 0x02a01000 || r[1] != 0x1000 ||
++	    r[2] != 0x02a02000 || r[3] != 0x1000) {
++		panic("A135F: invalid GICv2 register windows");
++	}
++	const vm_offset_t page = ml_io_map(soc + 0x02a00000, 0x4000);
++	if (!page) {
++		panic("A135F: cannot map GICv2");
++	}
++	gicd = page + 0x1000;
++	gicc = page + 0x2000;
++	const uint32_t interrupts = (1u << A135F_VTIMER) | (1u << A135F_SGI);
++	a135f_gic_write(gicd, 0x080, a135f_gic_read(gicd, 0x080) | interrupts);
++	*(volatile uint8_t *)(gicd + 0x400 + A135F_VTIMER) = 0xa0;
++	*(volatile uint8_t *)(gicd + 0x400 + A135F_SGI) = 0xa0;
++	a135f_gic_write(gicd, 0x100, interrupts);
++	a135f_gic_write(gicc, 0x004, 0xff);
++	a135f_gic_write(gicc, 0x008, 0);
++	a135f_gic_write(gicc, 0x000, (a135f_gic_read(gicc, 0x000) & ~(1u << 9)) | 1u);
++	a135f_gic_write(gicd, 0x000, a135f_gic_read(gicd, 0x000) | 1u);
++	__builtin_arm_dsb(DSB_SY);
++	__builtin_arm_isb(ISB_SY);
++	kprintf("A135F: GICv2 ready, virtual timer INTID 27\n");
++}
++
++void
++pe_init_fiq(void)
++{
++	a135f_gic_init();
++}
+ #else
+ void
+ pe_init_fiq()
+diff --git a/pexpert/arm/pe_identify_machine.c b/pexpert/arm/pe_identify_machine.c
+--- a/pexpert/arm/pe_identify_machine.c
++++ b/pexpert/arm/pe_identify_machine.c
+@@ -520,6 +520,10 @@
+ static uint32_t
+ pe_arm_map_interrupt_controller(void)
+ {
++#if defined(ARM64_BOARD_CONFIG_A135F)
++	gSocPhys = pe_arm_get_soc_base_phys();
++	return gSocPhys != 0;
++#else
+ 	DTEntry         entryP;
+ 	uintptr_t const *reg_prop;
+ 	uint32_t        prop_size;
+@@ -556,6 +560,7 @@
+ 	}
+ 
+ 	return 1;
++#endif
+ }
+ 
+ uint32_t
+diff --git a/pexpert/arm/pe_serial.c b/pexpert/arm/pe_serial.c
+--- a/pexpert/arm/pe_serial.c
++++ b/pexpert/arm/pe_serial.c
+@@ -810,7 +810,45 @@
+ 	.device = SERIAL_SWEET_FBCON
+ };
+ 
+-static void
++#if defined(ARM64_BOARD_CONFIG_A135F)
++#include <arm64/a135f_uart.h>
++static vm_offset_t a135f_serial;
++static unsigned a135f_serial_timeout;
++
++static void
++a135f_serial_init(void)
++{
++	a135f_serial_timeout = 0;
++}
++
++static void
++a135f_serial_transmit(uint8_t c)
++{
++	if (!a135f_serial_timeout && !a135f_uart_put(a135f_serial, c)) {
++		a135f_serial_timeout = 1;
++	}
++}
++
++SECURITY_READ_ONLY_LATE(static struct pe_serial_functions) a135f_serial_functions = {
++	.init = a135f_serial_init,
++	.transmit_ready = fbcon_transmit_ready,
++	.transmit_data = a135f_serial_transmit,
++	.receive_ready = fbcon_receive_ready,
++	.receive_data = fbcon_receive_data,
++	.device = SERIAL_SWEET_FBCON,
++};
++
++static void
++a135f_serial_probe(void)
++{
++	a135f_serial = ml_io_map(A135F_UART_PA, 0x4000);
++	if (a135f_serial) {
++		register_serial_functions(&a135f_serial_functions);
++	}
++}
++#endif
++
++static void __unused
+ fbcon_probe(void)
+ {
+ 	DTEntry entry;
+@@ -922,7 +960,11 @@
+ 
+ 	PE_parse_boot_argn("disable-uart-irq", &disable_uart_irq, sizeof(disable_uart_irq));
+ 
++#if defined(ARM64_BOARD_CONFIG_A135F)
++	a135f_serial_probe();
++#else
+ 	fbcon_probe();
++#endif
+ 
+ #ifdef PI3_UART
+ 	if (SecureDTFindEntry("name", "gpio", &entryP) == kSuccess) {
+diff --git a/pexpert/pexpert/arm64/SWEET.h b/pexpert/pexpert/arm64/SWEET.h
+--- a/pexpert/pexpert/arm64/SWEET.h
++++ b/pexpert/pexpert/arm64/SWEET.h
+@@ -23,7 +23,11 @@
+  * CPU_ON; the scheduler does not know the A76s are faster (no AMP/P-E
+  * clusters yet).
+  */
++#if defined(ARM64_BOARD_CONFIG_A135F)
++#define SWEET_SMP_MAX_CPUS         1
++#else
+ #define SWEET_SMP_MAX_CPUS         8
++#endif
+ 
+ #define ARM_ARCH_TIMER
+ #define __ARM_ARCH__              8
+@@ -36,7 +40,9 @@
+ #define __ARM_PAN_AVAILABLE__     1
+ #define __ARM_16K_PG__            1
+ 
++#if !defined(ARM64_BOARD_CONFIG_A135F)
+ #define HAS_GIC_V3                1
++#endif
+ 
+ #ifndef ASSEMBLER
+ #define PLATFORM_PANIC_LOG_DISABLED
