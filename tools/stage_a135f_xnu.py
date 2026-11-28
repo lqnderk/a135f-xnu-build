@@ -7,6 +7,10 @@ import shutil
 PROFILE = Path(__file__).resolve().parents[1] / 'xnu/patches/9000-a135f-native.patch'
 IIG_PATCH = PROFILE.with_name('0153-xcode16-iig-iorpc-kernelcontent.patch')
 SWEET_GUARD = b'[[ "${MACHINE_CONFIG:-}" == SWEET ]] || exit 0'
+SWEET_INCLUDE_PATCHES = {
+    '0019-sweet-builtin-pthread.patch',
+    '0020-sweet-portable-aes-cbc.patch',
+}
 
 
 def stage(donor, builder):
@@ -19,6 +23,12 @@ def stage(donor, builder):
         raise ValueError('Expected the pinned ios-sweet patch stack')
     for item in [*inputs, IIG_PATCH, PROFILE]:
         contents = item.read_bytes()
+        if item.name in SWEET_INCLUDE_PATCHES:
+            guard = b'+ifeq ($(CURRENT_MACHINE_CONFIG),SWEET)'
+            if contents.count(guard) != 1:
+                raise ValueError(f'Unexpected include-path guard in {item.name}')
+            contents = contents.replace(
+                guard, b'+ifneq ($(filter SWEET A135F,$(CURRENT_MACHINE_CONFIG)),)')
         if item.suffix == '.sh':
             if contents.count(SWEET_GUARD) != 1:
                 raise ValueError(f'Unexpected target check in {item.name}')
