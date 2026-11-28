@@ -54,8 +54,13 @@ jobs:
           grep -Eq 'Mach-O 64-bit executable arm64([[:space:]]|$)' "$RUNNER_TEMP/a135f-format.txt"
           xcrun otool -hv "$kernel" | tee "$RUNNER_TEMP/a135f-header.txt"
           grep -Eq '[[:space:]]EXECUTE[[:space:]]' "$RUNNER_TEMP/a135f-header.txt"
-          xcrun nm "$kernel" | tee "$RUNNER_TEMP/a135f-symbols.txt" >/dev/null
-          grep -Eq '[[:space:]]T[[:space:]]_a135f_gic_init$' "$RUNNER_TEMP/a135f-symbols.txt"
+          xcrun nm -Uj "$kernel" > "$RUNNER_TEMP/a135f-symbols.txt"
+          for symbol in _a135f_irq_ack _a135f_irq_eoi _a135f_send_self_ipi; do
+            grep -Fx "$symbol" "$RUNNER_TEMP/a135f-symbols.txt" || {
+              printf 'Missing A135F kernel symbol: %s\n' "$symbol" >&2
+              exit 1
+            }
+          done
           cp "$kernel" "$GITHUB_WORKSPACE/ci-output/kernel.development.a135f"
           (cd "$GITHUB_WORKSPACE/ci-output" && shasum -a 256 kernel.development.a135f > SHA256SUMS)
       - name: Upload build log and verified kernel
