@@ -267,12 +267,36 @@ diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
 diff --git a/osfmk/arm64/start.s b/osfmk/arm64/start.s
 --- a/osfmk/arm64/start.s
 +++ b/osfmk/arm64/start.s
-@@ -513,7 +513,22 @@
+@@ -513,7 +513,46 @@
  	mov		x20, x0
  	mov		x21, #0
  
 -#if defined(SWEET)
 +#if defined(ARM64_BOARD_CONFIG_A135F)
++	/* Only the shim that validated the live FDT may request a screen mark. */
++	mov		w3, #0xa135
++	cmp		x2, x3
++	b.ne	La135f_uart_start
++	MOV64	x3, 0xfa000000
++	cmp		x1, x3
++	b.ne	La135f_uart_start
++	MOV64	x0, (0xfa000000 + 112 * 4320 + 32 * 4)
++	mov		w1, #-1
++	mov		w2, #64
++	mov		x5, #4320
++La135f_fb_row:
++	mov		x3, x0
++	mov		w4, #96
++La135f_fb_pixel:
++	str		w1, [x3], #4
++	subs	w4, w4, #1
++	b.ne	La135f_fb_pixel
++	add		x0, x0, x5
++	subs	w2, w2, #1
++	b.ne	La135f_fb_row
++	dsb		sy
++	b		La135f_uart_done
++La135f_uart_start:
 +	/* First physical UART marker: "X". Never wait indefinitely for TX. */
 +	MOV64	x0, 0x13820000
 +	mov		w1, #0x1000
@@ -291,7 +315,7 @@ diff --git a/osfmk/arm64/start.s b/osfmk/arm64/start.s
  	/* Stage 0: white 64x32 band, no stack or page tables needed. */
  	MOV64	x0, (0x9c000000 + 2368 * 4320)
  	mov		w1, #-1
-@@ -686,8 +701,14 @@
+@@ -686,8 +725,14 @@
  	 * SWEET uses 16K pages and all bring-up RAM is below 4GB, so the first
  	 * V=P L2 page is bootstrap_pagetables + 2*PGBYTES.
  	 */
