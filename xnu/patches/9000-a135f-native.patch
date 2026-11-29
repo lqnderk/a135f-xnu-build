@@ -1,3 +1,117 @@
+diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
+index 4df41ba..f93580f 100644
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -197,6 +197,9 @@
+ #include <pexpert/pexpert.h>
+ #include <machine/pal_routines.h>
+ #include <console/video_console.h>
++#if defined(__arm64__)
++#include <arm64/sweet_early.h>
++#endif
+ 
+ #if CONFIG_XNUPOST
+ #include <tests/xnupost.h>
+@@ -686,10 +689,16 @@ bsd_init(void)
+ 	 */
+ 	bsd_init_kprintf("calling IOKitInitializeTime\n");
+ 	IOKitInitializeTime();
++#if defined(__arm64__)
++	sweet_early_mark(41, "IOKitInitializeTime complete");
++#endif
+ 
+ 	/* Initialize the file systems. */
+ 	bsd_init_kprintf("calling vfsinit\n");
+ 	vfsinit();
++#if defined(__arm64__)
++	sweet_early_mark(42, "vfsinit complete");
++#endif
+ 
+ #if CONFIG_PROC_UUID_POLICY
+ 	/* Initial proc_uuid_policy subsystem */
+@@ -757,7 +766,13 @@ bsd_init(void)
+ #endif /* SOCKETS */
+ #if SKYWALK
+ 	bsd_init_kprintf("calling skywalk_init\n");
++#if defined(__arm64__)
++	sweet_early_mark(43, "enter skywalk_init");
++#endif
+ 	(void) skywalk_init();
++#if defined(__arm64__)
++	sweet_early_mark(47, "skywalk_init complete");
++#endif
+ #endif /* SKYWALK */
+ #if NETWORKING
+ #if NECP
+@@ -787,6 +802,9 @@ bsd_init(void)
+ 
+ 	bsd_init_kprintf("calling bsd_autoconf\n");
+ 	bsd_autoconf();
++#if defined(__arm64__)
++	sweet_early_mark(48, "bsd_autoconf complete");
++#endif
+ 
+ #if CONFIG_DTRACE
+ 	dtrace_postinit();
+@@ -861,6 +879,9 @@ bsd_init(void)
+ 		int err;
+ 
+ 		bsd_init_kprintf("calling setconf\n");
++#if defined(__arm64__)
++		sweet_early_mark(49, "enter setconf");
++#endif
+ 		setconf();
+ #if CONFIG_NETBOOT
+ 		netboot = (mountroot == netboot_mountroot);
+@@ -868,6 +889,9 @@ bsd_init(void)
+ 
+ 		bsd_init_kprintf("vfs_mountroot\n");
+ 		if (0 == (err = vfs_mountroot())) {
++#if defined(__arm64__)
++			sweet_early_mark(54, "root filesystem mounted");
++#endif
+ 			break;
+ 		}
+ 		rootdevice[0] = '\0';
+@@ -1022,6 +1046,9 @@ bsd_init(void)
+ 
+ 	bsd_init_kprintf("calling bsd_utaskbootstrap\n");
+ 	bsd_utaskbootstrap();
++#if defined(__arm64__)
++	sweet_early_mark(55, "bsd_utaskbootstrap complete");
++#endif
+ 
+ 	pal_kernel_announce();
+ 
+diff --git a/bsd/skywalk/mem/skmem.c b/bsd/skywalk/mem/skmem.c
+index e2011b7..ceeabb9 100644
+--- a/bsd/skywalk/mem/skmem.c
++++ b/bsd/skywalk/mem/skmem.c
+@@ -30,6 +30,9 @@
+ #include <machine/limits.h>
+ #include <machine/machine_routines.h>
+ #include <vm/vm_pageout.h>
++#if defined(__arm64__)
++#include <arm64/sweet_early.h>
++#endif
+ 
+ /*
+  * Region templates.
+@@ -546,7 +549,14 @@ skmem_sys_region_init(void)
+ 		__builtin_unreachable();
+ 	}
+ 
++#if defined(ARM64_BOARD_CONFIG_A135F)
++	sweet_early_mark(44, "Skywalk sysctls VA allocated");
++	a135f_early_skywalk_sysctls((uintptr_t)sk_sys_obj);
++#endif
+ 	skmem_sysctl_init();
++#if defined(ARM64_BOARD_CONFIG_A135F)
++	sweet_early_mark(46, "Skywalk sysctls initialized");
++#endif
+ }
+ 
+ static void
 diff --git a/iokit/Kernel/arm/SweetCPU.cpp b/iokit/Kernel/arm/SweetCPU.cpp
 index 2545cf9..5973c68 100644
 --- a/iokit/Kernel/arm/SweetCPU.cpp
@@ -106,6 +220,60 @@ index 92f3e26..f2bbb90 100644
      "     'IOProbeScore'    = 10000:32;"
      "   },"
      "   {"
+diff --git a/iokit/bsddev/IOKitBSDInit.cpp b/iokit/bsddev/IOKitBSDInit.cpp
+index 5219fb0..e5f0db7 100644
+--- a/iokit/bsddev/IOKitBSDInit.cpp
++++ b/iokit/bsddev/IOKitBSDInit.cpp
+@@ -52,6 +52,9 @@ extern "C" {
+ #include <sys/vnode_internal.h>
+ #include <sys/mount.h>
+ #include <corecrypto/ccsha2.h>
++#if defined(__arm64__)
++#include <arm64/sweet_early.h>
++#endif
+ 
+ // how long to wait for matching root device, secs
+ #if DEBUG
+@@ -678,6 +681,9 @@ IOFindBSDRoot( char * rootName, unsigned int rootNameSize,
+ 
+ 	int xchar, dchar;
+ 
++#if defined(__arm64__)
++	sweet_early_mark(50, "enter IOFindBSDRoot");
++#endif
+ 	// stall here for anyone matching on the IOBSD resource to finish (filesystems)
+ 	matching = IOService::serviceMatching(gIOResourcesKey);
+ 	assert(matching);
+@@ -879,6 +885,9 @@ IOFindBSDRoot( char * rootName, unsigned int rootNameSize,
+ 		t.tv_sec = ROOTDEVICETIMEOUT;
+ 		t.tv_nsec = 0;
+ 		matching->retain();
++#if defined(__arm64__)
++		sweet_early_mark(51, "waiting for root IOMedia or network service");
++#endif
+ 		service = IOService::waitForService( matching, &t );
+ 		if ((!service) || (mountAttempts == 10)) {
+ #if !XNU_TARGET_OS_OSX || !defined(__arm64__)
+@@ -933,6 +942,9 @@ IOFindBSDRoot( char * rootName, unsigned int rootNameSize,
+ 		len = kMaxPathBuf;
+ 		service->getPath( str.data(), &len, gIOServicePlane );
+ 		IOLog("Got boot device = %s\n", str.data());
++#if defined(__arm64__)
++		sweet_early_mark(52, "root service matched");
++#endif
+ 
+ 		iostr = (OSString *) service->getProperty( kIOBSDNameKey );
+ 		if (iostr) {
+@@ -969,6 +981,9 @@ IOFindBSDRoot( char * rootName, unsigned int rootNameSize,
+ iofrootx:
+ 
+ 	IOService::setRootMedia(service);
++#if defined(__arm64__)
++	sweet_early_mark(53, "root selection returned");
++#endif
+ 
+ 	if ((gIOKitDebug & (kIOLogDTree | kIOLogServiceTree | kIOLogMemory)) && !debugInfoPrintedOnce) {
+ 		IOService::getPlatform()->waitQuiet();
 diff --git a/makedefs/MakeInc.def b/makedefs/MakeInc.def
 index 9a748ea..d29dba9 100644
 --- a/makedefs/MakeInc.def
@@ -590,16 +758,24 @@ index 023086f..d7c10f9 100644
   * V=P to KVA trampoline.
   *	x0 - KVA of cpu data pointer
 diff --git a/osfmk/arm64/sweet_early.c b/osfmk/arm64/sweet_early.c
-index 6928957..3c82b31 100644
+index 6928957..b00e18a 100644
 --- a/osfmk/arm64/sweet_early.c
 +++ b/osfmk/arm64/sweet_early.c
-@@ -11,6 +11,151 @@
+@@ -8,9 +8,215 @@
+ #include <arm64/sweet_early.h>
+ 
+ #if defined(SWEET)
++#include <stdbool.h>
  #include <stdint.h>
  #include <kern/misc_protos.h>
  
 +#if defined(ARM64_BOARD_CONFIG_A135F)
 +#include "a135f_uart.h"
++#include <kern/debug.h>
++#include <kern/thread.h>
 +#include <machine/machine_routines.h>
++#include <vm/vm_fault.h>
++#include <vm/vm_kern.h>
 +static uintptr_t early_uart = A135F_UART_PA;
 +static unsigned int early_disabled, early_panicking;
 +static unsigned int early_timeout;
@@ -659,6 +835,62 @@ index 6928957..3c82b31 100644
 +		a135f_draw_register_at(416, 480, "CTL ", ctl, 0xff164770u);
 +		a135f_draw_register_at(416, 516, "TVAL", tval, 0xff164770u);
 +		__asm__ volatile("dsb sy" ::: "memory");
++	}
++}
++
++static uint64_t
++a135f_probe_kernel_write(uintptr_t va)
++{
++	uint64_t daif, saved_par, par;
++	/* PAR_EL1 is shared with translation probes in interrupt handlers. */
++	__asm__ volatile(
++		"mrs %0, daif\n"
++		"msr daifset, #3\n"
++		"mrs %1, par_el1\n"
++		"at s1e1w, %3\n"
++		"isb\n"
++		"mrs %2, par_el1\n"
++		"msr par_el1, %1\n"
++		"msr daif, %0"
++		: "=&r"(daif), "=&r"(saved_par), "=&r"(par) : "r"(va) : "memory");
++	return par;
++}
++
++void
++a135f_early_skywalk_sysctls(uintptr_t va)
++{
++	uint64_t ttbr1;
++	__asm__ volatile("mrs %0, ttbr1_el1" : "=r"(ttbr1));
++	const uint64_t before = a135f_probe_kernel_write(va);
++	uint64_t after = before;
++	const unsigned int fst = (before >> 1) & 0x3f;
++	const bool translation_fault = (before & 1) && fst >= 4 && fst <= 7;
++	kern_return_t result = KERN_SUCCESS;
++
++	if (translation_fault) {
++		/* Wiring the IOMemoryDescriptor does not install this kernel VA's PTE.
++		 * Bring in the first writer's page with the same VM path as sleh. */
++		result = vm_fault(kernel_map, va, VM_PROT_READ | VM_PROT_WRITE,
++		    FALSE, VM_KERN_MEMORY_NONE, THREAD_UNINT, NULL, 0);
++		after = a135f_probe_kernel_write(va);
++	}
++
++	if (a135f_early_fb) {
++		const uint32_t color = 0xff164770u;
++		a135f_draw_register_at(32, 1360, "SKVA", va, color);
++		a135f_draw_register_at(416, 1360, "PAR0", before, color);
++		a135f_draw_register_at(32, 1396, "TBR1", ttbr1, color);
++		a135f_draw_register_at(416, 1396, "PAR1", after, color);
++		a135f_draw_register_at(32, 1432, "KRET", (uint32_t)result, color);
++		__asm__ volatile("dsb sy" ::: "memory");
++	}
++	if (translation_fault && (result != KERN_SUCCESS || (after & 1))) {
++		panic("Skywalk sysctls VA %#llx: vm_fault=%d PAR=%#llx -> %#llx",
++		    (unsigned long long)va, result,
++		    (unsigned long long)before, (unsigned long long)after);
++	}
++	if (!(after & 1)) {
++		sweet_early_mark(45, "Skywalk sysctls VA writable");
 +	}
 +}
 +
@@ -745,7 +977,7 @@ index 6928957..3c82b31 100644
  static volatile uint32_t *early_fb = (volatile uint32_t *)(uintptr_t)0x9c000000;
  #define EARLY_FB early_fb
  #define EARLY_WIDTH 1080u
-@@ -77,6 +222,7 @@ sweet_early_putc(char c)
+@@ -77,6 +283,7 @@ sweet_early_putc(char c)
  	}
  	early_col++;
  }
@@ -753,19 +985,19 @@ index 6928957..3c82b31 100644
  
  static void
  sweet_early_string(const char *s)
-@@ -89,9 +235,29 @@ sweet_early_string(const char *s)
+@@ -89,9 +296,29 @@ sweet_early_string(const char *s)
  void
  sweet_early_mark(unsigned int stage, const char *label)
  {
 +#if defined(ARM64_BOARD_CONFIG_A135F)
-+	if (a135f_early_fb && stage < 48) {
++	if (a135f_early_fb && stage < 64) {
 +		const uint64_t bit = 1ull << stage;
 +		if (a135f_stage_seen & bit) {
 +			return;
 +		}
 +		a135f_stage_seen |= bit;
 +		const unsigned int x = 32 + (stage % 16) * 64;
-+		const unsigned int y = stage < 32 ? 336 + (stage / 16) * 40 : 1280;
++		const unsigned int y = stage < 32 ? 336 + (stage / 16) * 40 : 1280 + (stage / 16 - 2) * 40;
 +		const uint32_t color = stage == 24 ? 0xff007000u : 0xff164770u;
 +		a135f_draw_char(x, y, (unsigned char)('0' + stage / 10), color);
 +		a135f_draw_char(x + 16, y, (unsigned char)('0' + stage % 10), color);
@@ -783,7 +1015,7 @@ index 6928957..3c82b31 100644
  	uint32_t color = 0xff00ff00u | ((stage & 7u) * 32u << 16);
  	for (unsigned int y = EARLY_HEIGHT - 32; y < EARLY_HEIGHT; y++) {
  		for (unsigned int x = stage * 48; x < (stage + 1) * 48; x++) {
-@@ -99,6 +265,7 @@ sweet_early_mark(unsigned int stage, const char *label)
+@@ -99,6 +326,7 @@ sweet_early_mark(unsigned int stage, const char *label)
  		}
  	}
  	__asm__ volatile("dsb sy" ::: "memory");
@@ -791,7 +1023,7 @@ index 6928957..3c82b31 100644
  	sweet_early_string("SWEET EARLY ");
  	if (stage >= 10) {
  		sweet_early_putc((char)('0' + stage / 10));
-@@ -109,6 +276,36 @@ sweet_early_mark(unsigned int stage, const char *label)
+@@ -109,6 +337,36 @@ sweet_early_mark(unsigned int stage, const char *label)
  	sweet_early_putc('\n');
  }
  
@@ -828,7 +1060,7 @@ index 6928957..3c82b31 100644
  void
  sweet_early_panic(const char *fmt, va_list *args)
  {
-@@ -129,9 +326,19 @@ void
+@@ -129,9 +387,19 @@ void
  sweet_early_relocate(uint64_t base)
  {
  	sweet_early_mark(8, "leaving bootstrap TTBR0");
@@ -849,10 +1081,10 @@ index 6928957..3c82b31 100644
  
  void
 diff --git a/osfmk/arm64/sweet_early.h b/osfmk/arm64/sweet_early.h
-index d7a25f2..e28c59a 100644
+index d7a25f2..610780a 100644
 --- a/osfmk/arm64/sweet_early.h
 +++ b/osfmk/arm64/sweet_early.h
-@@ -6,6 +6,14 @@
+@@ -6,6 +6,15 @@
  #include <stdarg.h>
  #include <stdint.h>
  
@@ -862,6 +1094,7 @@ index d7a25f2..e28c59a 100644
 +void a135f_early_assert(uintptr_t caller);
 +void a135f_early_panic(const char *fmt, va_list *args, uintptr_t caller);
 +void a135f_early_timer_state(uint64_t ctl, uint64_t tval);
++void a135f_early_skywalk_sysctls(uintptr_t va);
 +#endif
 +
  #if defined(SWEET)
