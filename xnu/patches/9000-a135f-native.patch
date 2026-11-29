@@ -1,5 +1,5 @@
 diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
-index 4df41ba..f93580f 100644
+index 95c2429..829b037 100644
 --- a/bsd/kern/bsd_init.c
 +++ b/bsd/kern/bsd_init.c
 @@ -197,6 +197,9 @@
@@ -27,9 +27,9 @@ index 4df41ba..f93580f 100644
 +	sweet_early_mark(42, "vfsinit complete");
 +#endif
  
- #if CONFIG_PROC_UUID_POLICY
- 	/* Initial proc_uuid_policy subsystem */
-@@ -757,7 +766,13 @@ bsd_init(void)
+ #if SWEET_HFS
+ 	/* HFS is built in on SWEET: register it like its kext would, before mounting root. */
+@@ -763,7 +772,13 @@ bsd_init(void)
  #endif /* SOCKETS */
  #if SKYWALK
  	bsd_init_kprintf("calling skywalk_init\n");
@@ -43,7 +43,7 @@ index 4df41ba..f93580f 100644
  #endif /* SKYWALK */
  #if NETWORKING
  #if NECP
-@@ -787,6 +802,9 @@ bsd_init(void)
+@@ -793,6 +808,9 @@ bsd_init(void)
  
  	bsd_init_kprintf("calling bsd_autoconf\n");
  	bsd_autoconf();
@@ -53,7 +53,7 @@ index 4df41ba..f93580f 100644
  
  #if CONFIG_DTRACE
  	dtrace_postinit();
-@@ -861,6 +879,9 @@ bsd_init(void)
+@@ -867,6 +885,9 @@ bsd_init(void)
  		int err;
  
  		bsd_init_kprintf("calling setconf\n");
@@ -63,7 +63,7 @@ index 4df41ba..f93580f 100644
  		setconf();
  #if CONFIG_NETBOOT
  		netboot = (mountroot == netboot_mountroot);
-@@ -868,6 +889,9 @@ bsd_init(void)
+@@ -874,6 +895,9 @@ bsd_init(void)
  
  		bsd_init_kprintf("vfs_mountroot\n");
  		if (0 == (err = vfs_mountroot())) {
@@ -73,7 +73,7 @@ index 4df41ba..f93580f 100644
  			break;
  		}
  		rootdevice[0] = '\0';
-@@ -1022,6 +1046,9 @@ bsd_init(void)
+@@ -1039,6 +1063,9 @@ bsd_init(void)
  
  	bsd_init_kprintf("calling bsd_utaskbootstrap\n");
  	bsd_utaskbootstrap();
@@ -221,7 +221,7 @@ index 92f3e26..f2bbb90 100644
      "   },"
      "   {"
 diff --git a/iokit/bsddev/IOKitBSDInit.cpp b/iokit/bsddev/IOKitBSDInit.cpp
-index 5219fb0..e5f0db7 100644
+index e6c74aa..6d4a4ae 100644
 --- a/iokit/bsddev/IOKitBSDInit.cpp
 +++ b/iokit/bsddev/IOKitBSDInit.cpp
 @@ -52,6 +52,9 @@ extern "C" {
@@ -244,7 +244,7 @@ index 5219fb0..e5f0db7 100644
  	// stall here for anyone matching on the IOBSD resource to finish (filesystems)
  	matching = IOService::serviceMatching(gIOResourcesKey);
  	assert(matching);
-@@ -879,6 +885,9 @@ IOFindBSDRoot( char * rootName, unsigned int rootNameSize,
+@@ -897,6 +903,9 @@ IOFindBSDRoot( char * rootName, unsigned int rootNameSize,
  		t.tv_sec = ROOTDEVICETIMEOUT;
  		t.tv_nsec = 0;
  		matching->retain();
@@ -254,7 +254,7 @@ index 5219fb0..e5f0db7 100644
  		service = IOService::waitForService( matching, &t );
  		if ((!service) || (mountAttempts == 10)) {
  #if !XNU_TARGET_OS_OSX || !defined(__arm64__)
-@@ -933,6 +942,9 @@ IOFindBSDRoot( char * rootName, unsigned int rootNameSize,
+@@ -951,6 +960,9 @@ IOFindBSDRoot( char * rootName, unsigned int rootNameSize,
  		len = kMaxPathBuf;
  		service->getPath( str.data(), &len, gIOServicePlane );
  		IOLog("Got boot device = %s\n", str.data());
@@ -264,7 +264,7 @@ index 5219fb0..e5f0db7 100644
  
  		iostr = (OSString *) service->getProperty( kIOBSDNameKey );
  		if (iostr) {
-@@ -969,6 +981,9 @@ IOFindBSDRoot( char * rootName, unsigned int rootNameSize,
+@@ -987,6 +999,9 @@ IOFindBSDRoot( char * rootName, unsigned int rootNameSize,
  iofrootx:
  
  	IOService::setRootMedia(service);
