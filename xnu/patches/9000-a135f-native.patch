@@ -1,5 +1,5 @@
 diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
-index 95c2429..829b037 100644
+index bb2a2bf..dbe9599 100644
 --- a/bsd/kern/bsd_init.c
 +++ b/bsd/kern/bsd_init.c
 @@ -197,6 +197,9 @@
@@ -27,9 +27,9 @@ index 95c2429..829b037 100644
 +	sweet_early_mark(42, "vfsinit complete");
 +#endif
  
- #if SWEET_HFS
- 	/* HFS is built in on SWEET: register it like its kext would, before mounting root. */
-@@ -763,7 +772,13 @@ bsd_init(void)
+ #if defined(ARM64_BOARD_CONFIG_SWEET)
+ 	/* AMFI's MAC policy is built in on SWEET (bsd/kern/sweet_amfi.c). */
+@@ -769,7 +778,13 @@ bsd_init(void)
  #endif /* SOCKETS */
  #if SKYWALK
  	bsd_init_kprintf("calling skywalk_init\n");
@@ -43,7 +43,7 @@ index 95c2429..829b037 100644
  #endif /* SKYWALK */
  #if NETWORKING
  #if NECP
-@@ -793,6 +808,9 @@ bsd_init(void)
+@@ -799,6 +814,9 @@ bsd_init(void)
  
  	bsd_init_kprintf("calling bsd_autoconf\n");
  	bsd_autoconf();
@@ -53,7 +53,7 @@ index 95c2429..829b037 100644
  
  #if CONFIG_DTRACE
  	dtrace_postinit();
-@@ -867,6 +885,9 @@ bsd_init(void)
+@@ -873,6 +891,9 @@ bsd_init(void)
  		int err;
  
  		bsd_init_kprintf("calling setconf\n");
@@ -63,7 +63,7 @@ index 95c2429..829b037 100644
  		setconf();
  #if CONFIG_NETBOOT
  		netboot = (mountroot == netboot_mountroot);
-@@ -874,6 +895,9 @@ bsd_init(void)
+@@ -880,6 +901,9 @@ bsd_init(void)
  
  		bsd_init_kprintf("vfs_mountroot\n");
  		if (0 == (err = vfs_mountroot())) {
@@ -73,7 +73,7 @@ index 95c2429..829b037 100644
  			break;
  		}
  		rootdevice[0] = '\0';
-@@ -1039,6 +1063,9 @@ bsd_init(void)
+@@ -1045,6 +1069,9 @@ bsd_init(void)
  
  	bsd_init_kprintf("calling bsd_utaskbootstrap\n");
  	bsd_utaskbootstrap();
