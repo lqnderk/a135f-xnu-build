@@ -1,5 +1,69 @@
+diff --git a/bsd/dev/arm/systemcalls.c b/bsd/dev/arm/systemcalls.c
+index 7fd9be1..4f2d819 100644
+--- a/bsd/dev/arm/systemcalls.c
++++ b/bsd/dev/arm/systemcalls.c
+@@ -14,6 +14,9 @@
+ #include <machine/machine_routines.h>
+ #include <arm/thread.h>
+ #include <arm64/proc_reg.h>
++#if defined(__arm64__)
++#include <arm64/sweet_early.h>
++#endif
+ #include <pexpert/pexpert.h>
+ 
+ #include <sys/kernel.h>
+@@ -51,6 +54,10 @@ static void     arm_prepare_syscall_return(const struct sysent *, struct arm_sav
+ static unsigned short arm_get_syscall_number(struct arm_saved_state *);
+ static void     arm_trace_unix_syscall(int, struct arm_saved_state *);
+ static void     arm_clear_syscall_error(struct arm_saved_state *);
++
++#if defined(ARM64_BOARD_CONFIG_A135F)
++static bool a135f_pid1_getpid_return_ready;
++#endif
+ #define save_r0         r[0]
+ #define save_r1         r[1]
+ #define save_r2         r[2]
+@@ -150,6 +157,18 @@ unix_syscall(
+ #endif
+ 	pid = proc_pid(proc);
+ 
++#if defined(ARM64_BOARD_CONFIG_A135F)
++	const bool trace_pid1 = a135f_firstuser_diagnostics && pid == 1 &&
++	    PSR64_IS_USER64(get_saved_state_cpsr(state));
++	if (trace_pid1 && code == SYS_getpid) {
++		sweet_early_mark(59, "PID 1 getpid entered from EL0");
++	}
++	if (trace_pid1 && code == SYS_getppid && a135f_pid1_getpid_return_ready) {
++		/* The diagnostic init calls getppid only after observing getpid == 1. */
++		sweet_early_mark(61, "PID 1 resumed in EL0 after getpid");
++	}
++#endif
++
+ #ifdef CONFIG_IOCOUNT_TRACE
+ 	uthread->uu_iocount = 0;
+ 	uthread->uu_vpindex = 0;
+@@ -206,6 +225,19 @@ skip_syscall:
+ 
+ 	arm_prepare_syscall_return(callp, state, uthread, error);
+ 
++#if defined(ARM64_BOARD_CONFIG_A135F)
++	if (trace_pid1 && code == SYS_getpid) {
++		const uint64_t value = saved_state64(state)->x[0];
++		a135f_early_firstuser_value(A135F_SYSCALL_ERRNO, (uint32_t)error);
++		a135f_early_firstuser_value(A135F_SYSCALL_RETVAL, value);
++		if (error == 0 && value == 1 &&
++		    !(get_saved_state_cpsr(state) & PSR64_CF)) {
++			a135f_pid1_getpid_return_ready = true;
++			sweet_early_mark(60, "PID 1 getpid return prepared");
++		}
++	}
++#endif
++
+ 	uthread->uu_flag &= ~UT_NOTCANCELPT;
+ 	uthread->syscall_code = 0;
+ 
 diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
-index bb2a2bf..dbe9599 100644
+index bb2a2bf..1b0b38d 100644
 --- a/bsd/kern/bsd_init.c
 +++ b/bsd/kern/bsd_init.c
 @@ -197,6 +197,9 @@
@@ -12,7 +76,19 @@ index bb2a2bf..dbe9599 100644
  
  #if CONFIG_XNUPOST
  #include <tests/xnupost.h>
-@@ -686,10 +689,16 @@ bsd_init(void)
+@@ -490,6 +493,11 @@ bsd_init(void)
+ 	platform_stall_panic_or_spin(PLATFORM_STALL_XNU_LOCATION_BSD_INIT);
+ #endif
+ 
++#if defined(ARM64_BOARD_CONFIG_A135F)
++	PE_parse_boot_argn("a135f_firstuser", &a135f_firstuser_diagnostics,
++	    sizeof(a135f_firstuser_diagnostics));
++#endif
++
+ #define DEBUG_BSDINIT 0
+ 
+ #if DEBUG_BSDINIT
+@@ -686,10 +694,16 @@ bsd_init(void)
  	 */
  	bsd_init_kprintf("calling IOKitInitializeTime\n");
  	IOKitInitializeTime();
@@ -29,7 +105,7 @@ index bb2a2bf..dbe9599 100644
  
  #if defined(ARM64_BOARD_CONFIG_SWEET)
  	/* AMFI's MAC policy is built in on SWEET (bsd/kern/sweet_amfi.c). */
-@@ -769,7 +778,13 @@ bsd_init(void)
+@@ -769,7 +783,13 @@ bsd_init(void)
  #endif /* SOCKETS */
  #if SKYWALK
  	bsd_init_kprintf("calling skywalk_init\n");
@@ -43,7 +119,7 @@ index bb2a2bf..dbe9599 100644
  #endif /* SKYWALK */
  #if NETWORKING
  #if NECP
-@@ -799,6 +814,9 @@ bsd_init(void)
+@@ -799,6 +819,9 @@ bsd_init(void)
  
  	bsd_init_kprintf("calling bsd_autoconf\n");
  	bsd_autoconf();
@@ -53,7 +129,7 @@ index bb2a2bf..dbe9599 100644
  
  #if CONFIG_DTRACE
  	dtrace_postinit();
-@@ -873,6 +891,9 @@ bsd_init(void)
+@@ -873,13 +896,23 @@ bsd_init(void)
  		int err;
  
  		bsd_init_kprintf("calling setconf\n");
@@ -63,17 +139,22 @@ index bb2a2bf..dbe9599 100644
  		setconf();
  #if CONFIG_NETBOOT
  		netboot = (mountroot == netboot_mountroot);
-@@ -880,6 +901,9 @@ bsd_init(void)
+ #endif
  
  		bsd_init_kprintf("vfs_mountroot\n");
- 		if (0 == (err = vfs_mountroot())) {
+-		if (0 == (err = vfs_mountroot())) {
++		err = vfs_mountroot();
++#if defined(ARM64_BOARD_CONFIG_A135F)
++		a135f_early_firstuser_value(A135F_MOUNT_ERRNO, (uint32_t)err);
++#endif
++		if (err == 0) {
 +#if defined(__arm64__)
 +			sweet_early_mark(54, "root filesystem mounted");
 +#endif
  			break;
  		}
  		rootdevice[0] = '\0';
-@@ -1045,6 +1069,9 @@ bsd_init(void)
+@@ -1045,6 +1078,9 @@ bsd_init(void)
  
  	bsd_init_kprintf("calling bsd_utaskbootstrap\n");
  	bsd_utaskbootstrap();
@@ -82,6 +163,68 @@ index bb2a2bf..dbe9599 100644
 +#endif
  
  	pal_kernel_announce();
+ 
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+index 68612db..9339266 100644
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -173,6 +173,9 @@
+ #include <machine/pal_routines.h>
+ 
+ #include <pexpert/pexpert.h>
++#if defined(__arm64__)
++#include <arm64/sweet_early.h>
++#endif
+ 
+ #if CONFIG_MEMORYSTATUS
+ #include <sys/kern_memorystatus.h>
+@@ -6828,7 +6831,14 @@ load_init_program_at_path(proc_t p, user_addr_t scratch_addr, const char* path)
+ 	 */
+ 	set_security_token(p);
+ 
+-	return execve(p, &init_exec_args, retval);
++	error = execve(p, &init_exec_args, retval);
++#if defined(ARM64_BOARD_CONFIG_A135F)
++	if (a135f_firstuser_diagnostics && error == 0) {
++		a135f_early_firstuser_value(A135F_EXEC_ERRNO, 0);
++		sweet_early_mark(58, "PID 1 exec completed");
++	}
++#endif
++	return error;
+ }
+ 
+ static const char * init_programs[] = {
+@@ -6879,6 +6889,11 @@ load_init_program(proc_t p)
+ 	mach_vm_offset_t scratch_addr = 0;
+ 	mach_vm_size_t map_page_size = vm_map_page_size(map);
+ 
++#if defined(ARM64_BOARD_CONFIG_A135F)
++	if (a135f_firstuser_diagnostics) {
++		sweet_early_mark(57, "loading PID 1 executable");
++	}
++#endif
+ 	(void) mach_vm_allocate_kernel(map, &scratch_addr, map_page_size, VM_FLAGS_ANYWHERE, VM_KERN_MEMORY_NONE);
+ #if CONFIG_MEMORYSTATUS
+ 	(void) memorystatus_init_at_boot_snapshot();
+@@ -6899,6 +6914,9 @@ load_init_program(proc_t p)
+ 				return;
+ 			}
+ 
++#if defined(ARM64_BOARD_CONFIG_A135F)
++			a135f_early_firstuser_value(A135F_EXEC_ERRNO, (uint32_t)error);
++#endif
+ 			panic("Process 1 exec of launchd.release failed, errno %d", error);
+ 		} else {
+ 			strlcpy(launchd_path, "/usr/appleinternal/sbin/launchd.", sizeof(launchd_path));
+@@ -6926,6 +6944,9 @@ load_init_program(proc_t p)
+ 		}
+ 	}
+ 
++#if defined(ARM64_BOARD_CONFIG_A135F)
++	a135f_early_firstuser_value(A135F_EXEC_ERRNO, (uint32_t)error);
++#endif
+ 	panic("Process 1 exec of %s failed, errno %d", ((i == 0) ? "<null>" : init_programs[i - 1]), error);
+ }
  
 diff --git a/bsd/skywalk/mem/skmem.c b/bsd/skywalk/mem/skmem.c
 index e2011b7..ceeabb9 100644
@@ -221,7 +364,7 @@ index 92f3e26..f2bbb90 100644
      "   },"
      "   {"
 diff --git a/iokit/bsddev/IOKitBSDInit.cpp b/iokit/bsddev/IOKitBSDInit.cpp
-index e6c74aa..6d4a4ae 100644
+index e6c74aa..cd10476 100644
 --- a/iokit/bsddev/IOKitBSDInit.cpp
 +++ b/iokit/bsddev/IOKitBSDInit.cpp
 @@ -52,6 +52,9 @@ extern "C" {
@@ -244,7 +387,28 @@ index e6c74aa..6d4a4ae 100644
  	// stall here for anyone matching on the IOBSD resource to finish (filesystems)
  	matching = IOService::serviceMatching(gIOResourcesKey);
  	assert(matching);
-@@ -897,6 +903,9 @@ IOFindBSDRoot( char * rootName, unsigned int rootNameSize,
+@@ -760,7 +766,19 @@ IOFindBSDRoot( char * rootName, unsigned int rootNameSize,
+ 					panic("ramdisk params");
+ 				}
+ #endif /* __LP64__ */
+-				(void)mdevadd(-1, ml_static_ptovirt(ramdParms[0]) >> 12, (unsigned int) (ramdParms[1] >> 12), 0);        /* Initialize it and pass back the device number */
++				dev_t md_dev = mdevadd(-1, ml_static_ptovirt(ramdParms[0]) >> 12,
++				    (unsigned int)(ramdParms[1] >> 12), 0);
++#if defined(ARM64_BOARD_CONFIG_A135F)
++				if (a135f_firstuser_diagnostics) {
++					a135f_early_firstuser_value(A135F_MD_PA, ramdParms[0]);
++					a135f_early_firstuser_value(A135F_MD_SIZE, ramdParms[1]);
++					a135f_early_firstuser_value(A135F_MD_DEV, (uint32_t)md_dev);
++					if (md_dev >= 0) {
++						sweet_early_mark(56, "RAM disk device registered");
++					}
++				}
++#endif
++				(void)md_dev;
+ 			}
+ 			regEntry->release();                                                            /* Toss the entry */
+ 		}
+@@ -897,6 +915,9 @@ IOFindBSDRoot( char * rootName, unsigned int rootNameSize,
  		t.tv_sec = ROOTDEVICETIMEOUT;
  		t.tv_nsec = 0;
  		matching->retain();
@@ -254,7 +418,7 @@ index e6c74aa..6d4a4ae 100644
  		service = IOService::waitForService( matching, &t );
  		if ((!service) || (mountAttempts == 10)) {
  #if !XNU_TARGET_OS_OSX || !defined(__arm64__)
-@@ -951,6 +960,9 @@ IOFindBSDRoot( char * rootName, unsigned int rootNameSize,
+@@ -951,6 +972,9 @@ IOFindBSDRoot( char * rootName, unsigned int rootNameSize,
  		len = kMaxPathBuf;
  		service->getPath( str.data(), &len, gIOServicePlane );
  		IOLog("Got boot device = %s\n", str.data());
@@ -264,7 +428,7 @@ index e6c74aa..6d4a4ae 100644
  
  		iostr = (OSString *) service->getProperty( kIOBSDNameKey );
  		if (iostr) {
-@@ -987,6 +999,9 @@ IOFindBSDRoot( char * rootName, unsigned int rootNameSize,
+@@ -987,6 +1011,9 @@ IOFindBSDRoot( char * rootName, unsigned int rootNameSize,
  iofrootx:
  
  	IOService::setRootMedia(service);
@@ -435,7 +599,7 @@ index 06bb568..01a0e2b 100644
  	set_mmu_ttb(invalid_ttep & TTBR_BADDR_MASK);
  
 diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
-index 24f1abc..62d1ae9 100644
+index 24f1abc..04c538d 100644
 --- a/osfmk/arm64/sleh.c
 +++ b/osfmk/arm64/sleh.c
 @@ -35,6 +35,7 @@
@@ -446,7 +610,17 @@ index 24f1abc..62d1ae9 100644
  #include <arm64/machine_machdep.h>
  #include <arm64/monotonic.h>
  #include <arm64/instructions.h>
-@@ -510,6 +511,9 @@ sleh_synchronous_sp1(arm_context_t *context, uint32_t esr, vm_offset_t far __unu
+@@ -63,6 +64,9 @@
+ 
+ #include <sys/errno.h>
+ #include <sys/kdebug.h>
++#if defined(ARM64_BOARD_CONFIG_A135F)
++#include <sys/proc.h>
++#endif
+ #include <kperf/kperf.h>
+ 
+ #include <kern/policy_internal.h>
+@@ -510,6 +514,9 @@ sleh_synchronous_sp1(arm_context_t *context, uint32_t esr, vm_offset_t far __unu
  	esr_exception_class_t  class = ESR_EC(esr);
  	arm_saved_state_t    * state = &context->ss;
  
@@ -456,7 +630,7 @@ index 24f1abc..62d1ae9 100644
  	switch (class) {
  	case ESR_EC_UNCATEGORIZED:
  	{
-@@ -603,6 +607,11 @@ sleh_synchronous(arm_context_t *context, uint32_t esr, vm_offset_t far)
+@@ -603,6 +610,11 @@ sleh_synchronous(arm_context_t *context, uint32_t esr, vm_offset_t far)
  {
  	esr_exception_class_t  class   = ESR_EC(esr);
  	arm_saved_state_t    * state   = &context->ss;
@@ -468,7 +642,25 @@ index 24f1abc..62d1ae9 100644
  	thread_t               thread  = current_thread();
  #if MACH_ASSERT
  	int                    preemption_level = sleh_get_preemption_level();
-@@ -1861,23 +1870,37 @@ sleh_irq(arm_saved_state_t *state)
+@@ -1476,6 +1488,17 @@ handle_user_abort(arm_saved_state_t *state, uint32_t esr, vm_offset_t fault_addr
+ 	}
+ 
+ 	codes[1] = fault_addr;
++#if defined(ARM64_BOARD_CONFIG_A135F)
++	if (a135f_firstuser_diagnostics) {
++		struct proc *p = get_bsdthreadtask_info(thread);
++		if (p && proc_pid(p) == 1) {
++			a135f_early_firstuser_value(A135F_USER_PC, get_saved_state_pc(state));
++			a135f_early_firstuser_value(A135F_USER_ESR, esr);
++			a135f_early_firstuser_value(A135F_USER_FAR, fault_addr);
++			sweet_early_mark(62, "unresolved EL0 abort in PID 1");
++		}
++	}
++#endif
+ #if __has_feature(ptrauth_calls)
+ 	bool is_data_abort = (ESR_EC(esr) == ESR_EC_DABORT_EL0);
+ 	if (user_fault_addr_matches_pac_error_code(fault_addr, is_data_abort)) {
+@@ -1861,23 +1884,37 @@ sleh_irq(arm_saved_state_t *state)
  	 * sweet: TrustZone owns GIC Group 0, so the timer and IPIs that other
  	 * ARM64 targets take as FIQs arrive here as Group 1 IRQs.
  	 */
@@ -509,7 +701,7 @@ index 24f1abc..62d1ae9 100644
  		__builtin_arm_isb(ISB_SY);
  		cpu_signal_handler();
  	} else {
-@@ -1888,8 +1911,9 @@ sleh_irq(arm_saved_state_t *state)
+@@ -1888,8 +1925,9 @@ sleh_irq(arm_saved_state_t *state)
  			    cdp->interrupt_nub,
  			    intid);
  		}
@@ -520,7 +712,7 @@ index 24f1abc..62d1ae9 100644
  	__builtin_arm_isb(ISB_SY);
  #else
  	sleh_interrupt_handler_prologue(state, DBG_INTR_TYPE_OTHER);
-@@ -2022,6 +2046,9 @@ sleh_fiq(arm_saved_state_t *state)
+@@ -2022,6 +2060,9 @@ sleh_fiq(arm_saved_state_t *state)
  void
  sleh_serror(arm_context_t *context, uint32_t esr, vm_offset_t far)
  {
@@ -758,10 +950,10 @@ index 023086f..d7c10f9 100644
   * V=P to KVA trampoline.
   *	x0 - KVA of cpu data pointer
 diff --git a/osfmk/arm64/sweet_early.c b/osfmk/arm64/sweet_early.c
-index 6928957..b00e18a 100644
+index 6928957..327a9fa 100644
 --- a/osfmk/arm64/sweet_early.c
 +++ b/osfmk/arm64/sweet_early.c
-@@ -8,9 +8,215 @@
+@@ -8,9 +8,239 @@
  #include <arm64/sweet_early.h>
  
  #if defined(SWEET)
@@ -786,6 +978,7 @@ index 6928957..b00e18a 100644
 +static unsigned int a135f_fault_seen;
 +static uintptr_t a135f_assert_caller;
 +static unsigned int a135f_panic_row, a135f_panic_column;
++int a135f_firstuser_diagnostics;
 +extern unsigned char iso_font[256 * 16];
 +
 +static void
@@ -826,6 +1019,29 @@ index 6928957..b00e18a 100644
 +a135f_draw_register(unsigned int y, const char *label, uint64_t value)
 +{
 +	a135f_draw_register_at(32, y, label, value, 0xff800000u);
++}
++
++void
++a135f_early_firstuser_value(enum a135f_firstuser_field field, uint64_t value)
++{
++	static const char labels[][5] = {
++		[A135F_MD_PA] = "MDPA",
++		[A135F_MD_SIZE] = "MDSZ",
++		[A135F_MD_DEV] = "MDEV",
++		[A135F_MOUNT_ERRNO] = "MERR",
++		[A135F_EXEC_ERRNO] = "EXEC",
++		[A135F_SYSCALL_ERRNO] = "SERR",
++		[A135F_SYSCALL_RETVAL] = "SRET",
++		[A135F_USER_PC] = "UPCX",
++		[A135F_USER_ESR] = "UESR",
++		[A135F_USER_FAR] = "UFAR",
++	};
++	if (!a135f_early_fb || !a135f_firstuser_diagnostics) {
++		return;
++	}
++	a135f_draw_register_at(field % 2 ? 416 : 32, 1480 + 36 * (field / 2),
++	    labels[field], value, 0xff164770u);
++	__asm__ volatile("dsb sy" ::: "memory");
 +}
 +
 +void
@@ -977,7 +1193,7 @@ index 6928957..b00e18a 100644
  static volatile uint32_t *early_fb = (volatile uint32_t *)(uintptr_t)0x9c000000;
  #define EARLY_FB early_fb
  #define EARLY_WIDTH 1080u
-@@ -77,6 +283,7 @@ sweet_early_putc(char c)
+@@ -77,6 +307,7 @@ sweet_early_putc(char c)
  	}
  	early_col++;
  }
@@ -985,7 +1201,7 @@ index 6928957..b00e18a 100644
  
  static void
  sweet_early_string(const char *s)
-@@ -89,9 +296,29 @@ sweet_early_string(const char *s)
+@@ -89,9 +320,29 @@ sweet_early_string(const char *s)
  void
  sweet_early_mark(unsigned int stage, const char *label)
  {
@@ -1015,7 +1231,7 @@ index 6928957..b00e18a 100644
  	uint32_t color = 0xff00ff00u | ((stage & 7u) * 32u << 16);
  	for (unsigned int y = EARLY_HEIGHT - 32; y < EARLY_HEIGHT; y++) {
  		for (unsigned int x = stage * 48; x < (stage + 1) * 48; x++) {
-@@ -99,6 +326,7 @@ sweet_early_mark(unsigned int stage, const char *label)
+@@ -99,6 +350,7 @@ sweet_early_mark(unsigned int stage, const char *label)
  		}
  	}
  	__asm__ volatile("dsb sy" ::: "memory");
@@ -1023,7 +1239,7 @@ index 6928957..b00e18a 100644
  	sweet_early_string("SWEET EARLY ");
  	if (stage >= 10) {
  		sweet_early_putc((char)('0' + stage / 10));
-@@ -109,6 +337,36 @@ sweet_early_mark(unsigned int stage, const char *label)
+@@ -109,6 +361,36 @@ sweet_early_mark(unsigned int stage, const char *label)
  	sweet_early_putc('\n');
  }
  
@@ -1060,7 +1276,7 @@ index 6928957..b00e18a 100644
  void
  sweet_early_panic(const char *fmt, va_list *args)
  {
-@@ -129,9 +387,19 @@ void
+@@ -129,9 +411,19 @@ void
  sweet_early_relocate(uint64_t base)
  {
  	sweet_early_mark(8, "leaving bootstrap TTBR0");
@@ -1081,10 +1297,10 @@ index 6928957..b00e18a 100644
  
  void
 diff --git a/osfmk/arm64/sweet_early.h b/osfmk/arm64/sweet_early.h
-index d7a25f2..610780a 100644
+index d7a25f2..732f7e6 100644
 --- a/osfmk/arm64/sweet_early.h
 +++ b/osfmk/arm64/sweet_early.h
-@@ -6,6 +6,15 @@
+@@ -6,6 +6,29 @@
  #include <stdarg.h>
  #include <stdint.h>
  
@@ -1095,6 +1311,20 @@ index d7a25f2..610780a 100644
 +void a135f_early_panic(const char *fmt, va_list *args, uintptr_t caller);
 +void a135f_early_timer_state(uint64_t ctl, uint64_t tval);
 +void a135f_early_skywalk_sysctls(uintptr_t va);
++extern int a135f_firstuser_diagnostics;
++enum a135f_firstuser_field {
++	A135F_MD_PA,
++	A135F_MD_SIZE,
++	A135F_MD_DEV,
++	A135F_MOUNT_ERRNO,
++	A135F_EXEC_ERRNO,
++	A135F_SYSCALL_ERRNO,
++	A135F_SYSCALL_RETVAL,
++	A135F_USER_PC,
++	A135F_USER_ESR,
++	A135F_USER_FAR,
++};
++void a135f_early_firstuser_value(enum a135f_firstuser_field field, uint64_t value);
 +#endif
 +
  #if defined(SWEET)
