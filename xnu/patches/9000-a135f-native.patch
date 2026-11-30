@@ -599,7 +599,7 @@ index 06bb568..01a0e2b 100644
  	set_mmu_ttb(invalid_ttep & TTBR_BADDR_MASK);
  
 diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
-index 24f1abc..04c538d 100644
+index 24f1abc..bb7a75d 100644
 --- a/osfmk/arm64/sleh.c
 +++ b/osfmk/arm64/sleh.c
 @@ -35,6 +35,7 @@
@@ -610,16 +610,16 @@ index 24f1abc..04c538d 100644
  #include <arm64/machine_machdep.h>
  #include <arm64/monotonic.h>
  #include <arm64/instructions.h>
-@@ -63,6 +64,9 @@
+@@ -192,6 +193,9 @@ extern void mach_kauth_cred_thread_update(void);
+ void   mach_syscall_trace_exit(unsigned int retval, unsigned int call_number);
  
- #include <sys/errno.h>
- #include <sys/kdebug.h>
+ struct proc;
 +#if defined(ARM64_BOARD_CONFIG_A135F)
-+#include <sys/proc.h>
++extern int proc_pid(struct proc *);
 +#endif
- #include <kperf/kperf.h>
  
- #include <kern/policy_internal.h>
+ typedef uint32_t arm64_instr_t;
+ 
 @@ -510,6 +514,9 @@ sleh_synchronous_sp1(arm_context_t *context, uint32_t esr, vm_offset_t far __unu
  	esr_exception_class_t  class = ESR_EC(esr);
  	arm_saved_state_t    * state = &context->ss;
