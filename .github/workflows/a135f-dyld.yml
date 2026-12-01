@@ -37,15 +37,19 @@ jobs:
           xcodebuild -version
           sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
           shopt -s nullglob
-          archives=("$sdk"/usr/local/lib/dyld/*.a)
-          echo "dyld bootstrap archives: ${#archives[@]}"
-          for archive in "${archives[@]}"; do
+          set -- "$sdk"/usr/local/lib/dyld/*.a
+          echo "dyld bootstrap archives: $#"
+          for archive; do
             basename "$archive"
           done
           for path in usr/local/lib/libCrashReporterClient.a usr/local/lib/libcorecrypto_static.a; do
             if [[ -f "$sdk/$path" ]]; then echo "present $path"; else echo "missing $path"; fi
           done
           for header in _simple.h os/lock_private.h CrashReporterClient.h libproc_internal.h libamfi.h; do
-            echo "SDK header: $header"
-            find "$sdk/usr" "$sdk/System/Library/Frameworks" -path "*/$header" -print
+            matches="$(find "$sdk/usr" "$sdk/System/Library/Frameworks" -path "*/$header" -print)"
+            if [[ -n "$matches" ]]; then
+              printf 'present %s\n%s\n' "$header" "$matches"
+            else
+              printf 'missing %s\n' "$header"
+            fi
           done
