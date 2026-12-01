@@ -1,8 +1,12 @@
 diff --git a/bsd/dev/arm/systemcalls.c b/bsd/dev/arm/systemcalls.c
-index 7fd9be1..4f2d819 100644
+index 7fd9be1..c0bc97e 100644
 --- a/bsd/dev/arm/systemcalls.c
 +++ b/bsd/dev/arm/systemcalls.c
-@@ -14,6 +14,9 @@
+@@ -11,9 +11,13 @@
+ #include <kern/sched_prim.h>
+ #include <mach/machine/thread_status.h>
+ #include <mach/thread_act.h>
++#include <mach/vm_prot.h>
  #include <machine/machine_routines.h>
  #include <arm/thread.h>
  #include <arm64/proc_reg.h>
@@ -12,7 +16,15 @@ index 7fd9be1..4f2d819 100644
  #include <pexpert/pexpert.h>
  
  #include <sys/kernel.h>
-@@ -51,6 +54,10 @@ static void     arm_prepare_syscall_return(const struct sysent *, struct arm_sav
+@@ -24,6 +28,7 @@
+ #include <sys/systm.h>
+ #include <sys/user.h>
+ #include <sys/errno.h>
++#include <sys/fcntl.h>
+ #include <sys/kdebug.h>
+ #include <sys/sysent.h>
+ #include <sys/sysproto.h>
+@@ -51,6 +56,10 @@ static void     arm_prepare_syscall_return(const struct sysent *, struct arm_sav
  static unsigned short arm_get_syscall_number(struct arm_saved_state *);
  static void     arm_trace_unix_syscall(int, struct arm_saved_state *);
  static void     arm_clear_syscall_error(struct arm_saved_state *);
@@ -23,7 +35,7 @@ index 7fd9be1..4f2d819 100644
  #define save_r0         r[0]
  #define save_r1         r[1]
  #define save_r2         r[2]
-@@ -150,6 +157,18 @@ unix_syscall(
+@@ -150,6 +159,18 @@ unix_syscall(
  #endif
  	pid = proc_pid(proc);
  
@@ -42,11 +54,37 @@ index 7fd9be1..4f2d819 100644
  #ifdef CONFIG_IOCOUNT_TRACE
  	uthread->uu_iocount = 0;
  	uthread->uu_vpindex = 0;
-@@ -206,6 +225,19 @@ skip_syscall:
+@@ -178,6 +199,12 @@ unix_syscall(
+ #endif /* CONFIG_DEBUG_SYSCALL_REJECTION */
+ 
+ 	AUDIT_SYSCALL_ENTER(code, proc, uthread);
++#if defined(ARM64_BOARD_CONFIG_A135F)
++	if (a135f_dynamic_diagnostics && pid > 1 && code == SYS_exit &&
++	    PSR64_IS_USER64(get_saved_state_cpsr(state)) && strcmp(proc->p_comm, "a135f-probe") == 0) {
++		a135f_early_firstuser_value(A135F_DYNAMIC_EXIT, (uint32_t)uthread->uu_arg[0]);
++	}
++#endif
+ 	error = (*(callp->sy_call))(proc, &uthread->uu_arg[0], &(uthread->uu_rval[0]));
+ 	AUDIT_SYSCALL_EXIT(code, proc, uthread, error);
+ 
+@@ -206,6 +233,32 @@ skip_syscall:
  
  	arm_prepare_syscall_return(callp, state, uthread, error);
  
 +#if defined(ARM64_BOARD_CONFIG_A135F)
++	if (a135f_dynamic_diagnostics && pid > 1 &&
++	    PSR64_IS_USER64(get_saved_state_cpsr(state)) && strcmp(proc->p_comm, "a135f-probe") == 0) {
++		const uint64_t value = saved_state64(state)->x[0];
++		if (code == SYS_fcntl && (uint32_t)uthread->uu_arg[1] == F_ADDFILESIGS_RETURN) {
++			a135f_early_firstuser_value(A135F_DYNAMIC_LIBRARY_SIG, (uint32_t)error);
++		} else if (code == SYS_mmap && (uint32_t)uthread->uu_arg[2] == (VM_PROT_READ | VM_PROT_EXECUTE)) {
++			a135f_early_firstuser_value(A135F_DYNAMIC_LIBRARY_MAP, error == 0 ? value : (uint32_t)error);
++		} else if (code == SYS_getuid && error == 0) {
++			a135f_early_firstuser_value(A135F_DYNAMIC_UID, value);
++		} else if (code == SYS_getpid && error == 0 && value == (uint32_t)pid) {
++			a135f_early_firstuser_value(A135F_DYNAMIC_PID, value);
++		}
++	}
 +	if (trace_pid1 && code == SYS_getpid) {
 +		const uint64_t value = saved_state64(state)->x[0];
 +		a135f_early_firstuser_value(A135F_SYSCALL_ERRNO, (uint32_t)error);
@@ -164,6 +202,58 @@ index bb2a2bf..1b0b38d 100644
  
  	pal_kernel_announce();
  
+diff --git a/bsd/kern/kern_cs.c b/bsd/kern/kern_cs.c
+index 43b1ea6..60272f1 100644
+--- a/bsd/kern/kern_cs.c
++++ b/bsd/kern/kern_cs.c
+@@ -72,6 +72,9 @@
+ #include <kern/cs_blobs.h>
+ 
+ #include <pexpert/pexpert.h>
++#if defined(__arm64__)
++#include <arm64/sweet_early.h>
++#endif
+ 
+ #include <mach/shared_region.h>
+ 
+@@ -85,6 +88,9 @@ unsigned long cs_procs_invalidated = 0;
+ int cs_force_kill = 0;
+ int cs_force_hard = 0;
+ int cs_debug = 0;
++#if defined(ARM64_BOARD_CONFIG_A135F)
++int a135f_dynamic_diagnostics;
++#endif
+ // If set, AMFI will error out early on unsigned code, before evaluation the normal policy.
+ int cs_debug_fail_on_unsigned_code = 0;
+ // If the previous mode is enabled, we count the resulting failures here.
+@@ -185,6 +191,15 @@ cs_init(void)
+ 	PE_parse_boot_argn("cs_library_val_enable", &cs_library_val_enable,
+ 	    sizeof(cs_library_val_enable));
+ #endif
++#if defined(ARM64_BOARD_CONFIG_A135F)
++	PE_parse_boot_argn("a135f_dynamic_diag", &a135f_dynamic_diagnostics,
++	    sizeof(a135f_dynamic_diagnostics));
++	if (a135f_dynamic_diagnostics) {
++		cs_process_enforcement_enable = 1;
++		cs_force_hard = 1;
++		cs_force_kill = 1;
++	}
++#endif
+ #endif /* !SECURE_KERNEL */
+ }
+ STARTUP(CODESIGNING, STARTUP_RANK_FIRST, cs_init);
+@@ -296,6 +311,11 @@ cs_invalid_page(addr64_t vaddr, boolean_t *cs_killed)
+ 	}
+ 	proc_unlock(p);
+ 
++#if defined(ARM64_BOARD_CONFIG_A135F)
++	if (retval && a135f_dynamic_diagnostics) {
++		a135f_early_firstuser_value(A135F_CS_PAGE, vaddr);
++	}
++#endif
+ 	if (verbose) {
+ 		printf("CODE SIGNING: cs_invalid_page(0x%llx): "
+ 		    "p=%d[%s] final status 0x%x, %s page%s\n",
 diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
 index 68612db..9339266 100644
 --- a/bsd/kern/kern_exec.c
@@ -226,6 +316,103 @@ index 68612db..9339266 100644
  	panic("Process 1 exec of %s failed, errno %d", ((i == 0) ? "<null>" : init_programs[i - 1]), error);
  }
  
+diff --git a/bsd/kern/mach_loader.c b/bsd/kern/mach_loader.c
+index 1756185..6faf9ca 100644
+--- a/bsd/kern/mach_loader.c
++++ b/bsd/kern/mach_loader.c
+@@ -43,6 +43,9 @@
+ #include <sys/namei.h>
+ #include <sys/proc_internal.h>
+ #include <sys/kauth.h>
++#if defined(__arm64__)
++#include <arm64/sweet_early.h>
++#endif
+ #include <sys/stat.h>
+ #include <sys/malloc.h>
+ #include <sys/mount_internal.h>
+@@ -578,6 +581,11 @@ load_machfile(
+ 	lret = parse_machfile(vp, map, thread, header, file_offset, macho_size,
+ 	    0, aslr_page_offset, dyld_aslr_page_offset, result,
+ 	    NULL, imgp);
++#if defined(ARM64_BOARD_CONFIG_A135F)
++	if (a135f_dynamic_diagnostics) {
++		a135f_early_firstuser_value(A135F_MACH_STATUS, (uint32_t)lret);
++	}
++#endif
+ 
+ 	if (lret != LOAD_SUCCESS) {
+ 		vm_map_deallocate(map); /* will lose pmap reference too */
+@@ -1289,6 +1297,11 @@ parse_machfile(
+ 					header->cpusubtype,
+ 					result,
+ 					imgp);
++#if defined(ARM64_BOARD_CONFIG_A135F)
++				if (a135f_dynamic_diagnostics) {
++					a135f_early_firstuser_value(A135F_CS_LOAD, (uint32_t)ret);
++				}
++#endif
+ 				if (ret != LOAD_SUCCESS) {
+ 					printf("proc %d: load code signature error %d "
+ 					    "for file \"%s\"\n",
+@@ -1323,6 +1336,11 @@ parse_machfile(
+ 						    MIN(PAGE_SIZE, cmds_size),
+ 						    &tainted);
+ 						if (!valid || (tainted & CS_VALIDATE_TAINTED)) {
++#if defined(ARM64_BOARD_CONFIG_A135F)
++							if (a135f_dynamic_diagnostics) {
++								a135f_early_firstuser_value(A135F_CS_OFFSET, file_offset + off);
++							}
++#endif
+ 							if (cs_debug) {
+ 								printf("CODE SIGNING: %s[%d]: invalid initial page at offset %lld validated:%d tainted:%d csflags:0x%x\n",
+ 								    vp->v_name, proc_getpid(p), (long long)(file_offset + off), valid, tainted, result->csflags);
+@@ -1468,8 +1486,19 @@ parse_machfile(
+ 			 * load the dylinker, and slide it by the independent DYLD ASLR
+ 			 * offset regardless of the PIE-ness of the main binary.
+ 			 */
++#if defined(ARM64_BOARD_CONFIG_A135F)
++			if (a135f_dynamic_diagnostics) {
++				a135f_early_firstuser_value(A135F_DYLD_PHASE, 1);
++			}
++#endif
+ 			ret = load_dylinker(dlp, header->cputype, map, thread, depth,
+ 			    dyld_aslr_offset, result, imgp);
++#if defined(ARM64_BOARD_CONFIG_A135F)
++			if (a135f_dynamic_diagnostics) {
++				a135f_early_firstuser_value(A135F_DYLD_PHASE, ret == LOAD_SUCCESS ? 2 : 3);
++				a135f_early_firstuser_value(A135F_DYLD_STATUS, (uint32_t)ret);
++			}
++#endif
+ 		}
+ 
+ #if CONFIG_ROSETTA
+diff --git a/bsd/kern/sweet_amfi.c b/bsd/kern/sweet_amfi.c
+index cb67b4d..38d6ba9 100644
+--- a/bsd/kern/sweet_amfi.c
++++ b/bsd/kern/sweet_amfi.c
+@@ -23,6 +23,9 @@
+  * panic with a clear message instead of being NULL.
+  */
+ #if defined(ARM64_BOARD_CONFIG_SWEET)
++#if defined(__arm64__)
++#include <arm64/sweet_early.h>
++#endif
+ #include <kern/debug.h>
+ #include <kern/startup.h>
+ #include <libkern/amfi/amfi.h>
+@@ -264,6 +267,12 @@ sweet_amfi_vnode_check_signature(struct vnode *vp, __unused struct label *label,
+ {
+ 	mount_t mp = vnode_mount(vp);
+ 	*cs_flags |= CS_SIGNED;
++#if defined(ARM64_BOARD_CONFIG_A135F)
++	if (a135f_dynamic_diagnostics) {
++		/* The diagnostic payload uses ordinary, unentitled executables. */
++		return 0;
++	}
++#endif
+ 	if (mp != NULL && (vfs_flags(mp) & MNT_ROOTFS)) {
+ 		*cs_flags |= CS_PLATFORM_BINARY;
+ 	}
 diff --git a/bsd/skywalk/mem/skmem.c b/bsd/skywalk/mem/skmem.c
 index e2011b7..ceeabb9 100644
 --- a/bsd/skywalk/mem/skmem.c
@@ -950,10 +1137,10 @@ index 023086f..d7c10f9 100644
   * V=P to KVA trampoline.
   *	x0 - KVA of cpu data pointer
 diff --git a/osfmk/arm64/sweet_early.c b/osfmk/arm64/sweet_early.c
-index 6928957..327a9fa 100644
+index 6928957..7c27c27 100644
 --- a/osfmk/arm64/sweet_early.c
 +++ b/osfmk/arm64/sweet_early.c
-@@ -8,9 +8,239 @@
+@@ -8,9 +8,251 @@
  #include <arm64/sweet_early.h>
  
  #if defined(SWEET)
@@ -1035,8 +1222,20 @@ index 6928957..327a9fa 100644
 +		[A135F_USER_PC] = "UPCX",
 +		[A135F_USER_ESR] = "UESR",
 +		[A135F_USER_FAR] = "UFAR",
++		[A135F_DYLD_PHASE] = "DYLD",
++		[A135F_DYLD_STATUS] = "DYER",
++		[A135F_MACH_STATUS] = "MACH",
++		[A135F_CS_LOAD] = "CSLD",
++		[A135F_CS_OFFSET] = "CSOF",
++		[A135F_CS_PAGE] = "CSPG",
++		[A135F_DYNAMIC_LIBRARY_SIG] = "DSIG",
++		[A135F_DYNAMIC_LIBRARY_MAP] = "DMAP",
++		[A135F_DYNAMIC_UID] = "DUID",
++		[A135F_DYNAMIC_PID] = "DPID",
++		[A135F_DYNAMIC_EXIT] = "DRET",
 +	};
-+	if (!a135f_early_fb || !a135f_firstuser_diagnostics) {
++	if (!a135f_early_fb ||
++	    !(field >= A135F_DYLD_PHASE ? a135f_dynamic_diagnostics : a135f_firstuser_diagnostics)) {
 +		return;
 +	}
 +	a135f_draw_register_at(field % 2 ? 416 : 32, 1480 + 36 * (field / 2),
@@ -1193,7 +1392,7 @@ index 6928957..327a9fa 100644
  static volatile uint32_t *early_fb = (volatile uint32_t *)(uintptr_t)0x9c000000;
  #define EARLY_FB early_fb
  #define EARLY_WIDTH 1080u
-@@ -77,6 +307,7 @@ sweet_early_putc(char c)
+@@ -77,6 +319,7 @@ sweet_early_putc(char c)
  	}
  	early_col++;
  }
@@ -1201,7 +1400,7 @@ index 6928957..327a9fa 100644
  
  static void
  sweet_early_string(const char *s)
-@@ -89,9 +320,29 @@ sweet_early_string(const char *s)
+@@ -89,9 +332,29 @@ sweet_early_string(const char *s)
  void
  sweet_early_mark(unsigned int stage, const char *label)
  {
@@ -1231,7 +1430,7 @@ index 6928957..327a9fa 100644
  	uint32_t color = 0xff00ff00u | ((stage & 7u) * 32u << 16);
  	for (unsigned int y = EARLY_HEIGHT - 32; y < EARLY_HEIGHT; y++) {
  		for (unsigned int x = stage * 48; x < (stage + 1) * 48; x++) {
-@@ -99,6 +350,7 @@ sweet_early_mark(unsigned int stage, const char *label)
+@@ -99,6 +362,7 @@ sweet_early_mark(unsigned int stage, const char *label)
  		}
  	}
  	__asm__ volatile("dsb sy" ::: "memory");
@@ -1239,7 +1438,7 @@ index 6928957..327a9fa 100644
  	sweet_early_string("SWEET EARLY ");
  	if (stage >= 10) {
  		sweet_early_putc((char)('0' + stage / 10));
-@@ -109,6 +361,36 @@ sweet_early_mark(unsigned int stage, const char *label)
+@@ -109,6 +373,36 @@ sweet_early_mark(unsigned int stage, const char *label)
  	sweet_early_putc('\n');
  }
  
@@ -1276,7 +1475,7 @@ index 6928957..327a9fa 100644
  void
  sweet_early_panic(const char *fmt, va_list *args)
  {
-@@ -129,9 +411,19 @@ void
+@@ -129,9 +423,19 @@ void
  sweet_early_relocate(uint64_t base)
  {
  	sweet_early_mark(8, "leaving bootstrap TTBR0");
@@ -1297,10 +1496,10 @@ index 6928957..327a9fa 100644
  
  void
 diff --git a/osfmk/arm64/sweet_early.h b/osfmk/arm64/sweet_early.h
-index d7a25f2..732f7e6 100644
+index d7a25f2..6325323 100644
 --- a/osfmk/arm64/sweet_early.h
 +++ b/osfmk/arm64/sweet_early.h
-@@ -6,6 +6,29 @@
+@@ -6,6 +6,41 @@
  #include <stdarg.h>
  #include <stdint.h>
  
@@ -1312,6 +1511,7 @@ index d7a25f2..732f7e6 100644
 +void a135f_early_timer_state(uint64_t ctl, uint64_t tval);
 +void a135f_early_skywalk_sysctls(uintptr_t va);
 +extern int a135f_firstuser_diagnostics;
++extern int a135f_dynamic_diagnostics;
 +enum a135f_firstuser_field {
 +	A135F_MD_PA,
 +	A135F_MD_SIZE,
@@ -1323,6 +1523,17 @@ index d7a25f2..732f7e6 100644
 +	A135F_USER_PC,
 +	A135F_USER_ESR,
 +	A135F_USER_FAR,
++	A135F_DYLD_PHASE,
++	A135F_DYLD_STATUS,
++	A135F_MACH_STATUS,
++	A135F_CS_LOAD,
++	A135F_CS_OFFSET,
++	A135F_CS_PAGE,
++	A135F_DYNAMIC_LIBRARY_SIG,
++	A135F_DYNAMIC_LIBRARY_MAP,
++	A135F_DYNAMIC_UID,
++	A135F_DYNAMIC_PID,
++	A135F_DYNAMIC_EXIT,
 +};
 +void a135f_early_firstuser_value(enum a135f_firstuser_field field, uint64_t value);
 +#endif
