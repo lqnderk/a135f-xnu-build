@@ -6,6 +6,7 @@ import shutil
 
 PROFILE = Path(__file__).resolve().parents[1] / 'xnu/patches/9000-a135f-native.patch'
 IIG_PATCH = PROFILE.with_name('0153-xcode16-iig-iorpc-kernelcontent.patch')
+ENTRY_PATCH = PROFILE.with_name('9001-a135f-defer-entry-prefault.patch')
 SWEET_GUARD = b'[[ "${MACHINE_CONFIG:-}" == SWEET ]] || exit 0'
 SWEET_INCLUDE_PATCHES = {
     '0019-sweet-builtin-pthread.patch',
@@ -21,7 +22,7 @@ def stage(donor, builder):
     inputs = sorted(source.glob('*.patch')) + sorted(source.glob('*.sh'))
     if not (source / '0078-sweet-smp-8-cores.patch').is_file() or not inputs:
         raise ValueError('Expected the pinned ios-sweet patch stack')
-    for item in [*inputs, IIG_PATCH, PROFILE]:
+    for item in [*inputs, IIG_PATCH, PROFILE, ENTRY_PATCH]:
         contents = item.read_bytes()
         if item.name in SWEET_INCLUDE_PATCHES:
             guard = b'+ifeq ($(CURRENT_MACHINE_CONFIG),SWEET)'
@@ -53,6 +54,7 @@ def stage(donor, builder):
     profile_config = b'''        if [ "$MACHINE_CONFIG" = A135F ]; then
             test -f osfmk/arm64/a135f_uart.h || { echo 'A135F patch was skipped' >&2; exit 1; }
             grep -q kernelContent iokit/IOKit/IORPC.h || { echo 'iig patch was skipped' >&2; exit 1; }
+            echo '4c64da99f1032732b1ca5431d426156c9fc18a9e5d9125b15bea441db935bddd  bsd/kern/kern_exec.c' | shasum -a 256 -c - || exit 1
             cp config/MASTER.arm64.sweet config/MASTER.arm64.a135f
         fi
 '''

@@ -1,0 +1,19 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -7630,6 +7630,8 @@
+ 	size_t expected_all_image_infos_size;
+ 	kern_return_t kr;
+ 
++	/* A135F: let the first instruction fetch fault under the new task policy. */
++#if !defined(ARM64_BOARD_CONFIG_A135F)
+ 	/*
+ 	 * Prefault executable or dyld entry point.
+ 	 */
+@@ -7645,6 +7647,7 @@
+ 	if (kr != KERN_SUCCESS) {
+ 		DEBUG4K_ERROR("map %p va 0x%llx -> 0x%x\n", current_map(), (uint64_t)vm_map_trunc_page(load_result->entry_point, vm_map_page_mask(current_map())), kr);
+ 	}
++#endif
+ 
+ 	if (imgp->ip_flags & IMGPF_IS_64BIT_ADDR) {
+ 		expected_all_image_infos_size = sizeof(struct user64_dyld_all_image_infos);
