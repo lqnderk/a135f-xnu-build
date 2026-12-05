@@ -275,6 +275,9 @@ def main():
         ("libsyscall/wrappers/libproc/libproc.h", "libproc.h"),
         ("libsyscall/wrappers/libproc/libproc_internal.h", "libproc_internal.h"),
         ("libsyscall/wrappers/spawn/spawn_private.h", "spawn_private.h"),
+        ("libkern/libkern/OSReturn.h", "libkern/OSReturn.h"),
+        ("libkern/libkern/OSKextLib.h", "libkern/OSKextLib.h"),
+        ("iokit/IOKit/IOReturn.h", "IOKit/IOReturn.h"),
     ):
         if stage_file(xnu / rel_src, priv_hdrs / rel_dst, unifdef_bin=unifdef_bin):
             xnu_priv_count += 1
