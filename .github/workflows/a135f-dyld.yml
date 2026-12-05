@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       full_dyld:
-        description: Attempt upstream iPhoneOS bootstrap and dyld builds
+        description: Build official Apple OSS v0.24 extended runtime ARM64 archives
         type: boolean
         default: false
 
@@ -12,53 +12,7 @@ permissions:
   contents: read
 
 jobs:
-  fixture:
-    if: ${{ github.event.repository.private == false && !inputs.full_dyld }}
-    runs-on: macos-15
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          persist-credentials: false
-      - name: Build and verify iOS 16 Mach-O fixture
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: "1"
-        shell: bash
-        run: |
-          set -euo pipefail
-          llvm="$(brew --prefix llvm@18)/bin"
-          "$llvm/clang" --version
-          "$llvm/ld.lld" -flavor darwin --version
-          fixture="$RUNNER_TEMP/a135f-dyld"
-          python3 tools/a135f-dyld/build.py "$fixture" --llvm "$llvm"
-          python3 tools/a135f-dyld/verify_macho.py "$fixture"
-          for name in a135f-probe liba135fprobe.dylib liba135fleaf.dylib; do
-            "$llvm/llvm-objdump" --macho --chained-fixups --exports-trie "$fixture/$name"
-          done
-      - name: Inventory the public iPhoneOS SDK for Apple dyld
-        shell: bash
-        run: |
-          set -euo pipefail
-          xcodebuild -version
-          sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
-          shopt -s nullglob
-          set -- "$sdk"/usr/local/lib/dyld/*.a
-          echo "dyld bootstrap archives: $#"
-          for archive; do
-            basename "$archive"
-          done
-          for path in usr/local/lib/libCrashReporterClient.a usr/local/lib/libcorecrypto_static.a; do
-            if [[ -f "$sdk/$path" ]]; then echo "present $path"; else echo "missing $path"; fi
-          done
-          for header in _simple.h os/lock_private.h CrashReporterClient.h libproc_internal.h libamfi.h; do
-            matches="$(find "$sdk/usr" "$sdk/System/Library/Frameworks" -path "*/$header" -print)"
-            if [[ -n "$matches" ]]; then
-              printf 'present %s\n%s\n' "$header" "$matches"
-            else
-              printf 'missing %s\n' "$header"
-            fi
-          done
-  full:
+  v24_runtime:
     if: ${{ github.event.repository.private == false && inputs.full_dyld }}
     runs-on: macos-15
     timeout-minutes: 45
@@ -128,25 +82,31 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          repository: apple-oss-distributions/libdispatch
+          ref: cdb61e93e803d0093635f356753a9a30c09836db
+          path: apple/libdispatch
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
           repository: apple-oss-distributions/architecture
           ref: fe869009b9c98d9d9d6cc917dfed6fab24b0b686
           path: apple/architecture
           persist-credentials: false
-      - name: Compile Apple bootstrap archives and dyld
+      - name: Build v0.24 official Apple OSS runtime archives
         shell: bash
-        run: bash tools/a135f-apple-dyld/ci_bootstrap.sh apple "$RUNNER_TEMP/a135f-full-dyld"
-      - name: Save build logs
+        run: bash tools/a135f-apple-dyld/ci_v24_runtime.sh apple "$RUNNER_TEMP/a135f-v24-runtime"
+      - name: Save v0.24 build logs and symbol audit
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: apple-dyld-build-logs
-          path: ${{ runner.temp }}/a135f-full-dyld/logs/
+          name: a135f-v24-runtime-logs
+          path: ${{ runner.temp }}/a135f-v24-runtime/logs/
           retention-days: 7
-      - name: Save built open-source bootstrap archives
+      - name: Save v0.24 ARM64 static archives
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: apple-oss-bootstrap-archives
-          path: ${{ runner.temp }}/a135f-full-dyld/archives/
+          name: a135f-v24-runtime-archives
+          path: ${{ runner.temp }}/a135f-v24-runtime/archives/
           if-no-files-found: ignore
           retention-days: 7
