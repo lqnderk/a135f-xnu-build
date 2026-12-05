@@ -1,5 +1,5 @@
 #!/bin/bash
-# Try the official static products against one staged public iPhoneOS SDK.
+# Try the official static products against the active public iPhoneOS SDK.
 set -euo pipefail
 
 source_root="$1"
@@ -10,21 +10,20 @@ work="$(cd "$work" && pwd)"
 source_root="$(cd "$source_root" && pwd)"
 logs="$work/logs"
 
-sdk="$work/iPhoneOS.sdk"
-test ! -e "$sdk"
-ditto "$(xcrun --sdk iphoneos --show-sdk-path)" "$sdk"
+sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
+overlay="$work/overlay"
 xcodebuild -version | tee "$logs/xcode-version.txt"
 
-# Install individual open SPI headers in the private copy of the SDK.
+# Stage individual open SPI headers alongside the active SDK.
 for header in _simple.h os/lock_private.h; do
-    destination="$sdk/usr/local/include/$header"
+    destination="$overlay/usr/local/include/$header"
     mkdir -p "$(dirname "$destination")"
     install -m 644 "$source_root/libplatform/private/$header" "$destination"
 done
 install -m 644 "$source_root/xnu/libsyscall/wrappers/libproc/libproc_internal.h" \
-    "$sdk/usr/local/include/libproc_internal.h"
+    "$overlay/usr/local/include/libproc_internal.h"
 
-mkdir -p "$sdk/usr/local/lib/dyld"
+mkdir -p "$overlay/usr/local/lib/dyld"
 
 build_archive() {
     local name="$1" project="$2" target="$3" product="$4" destination="$5" version="$6"
@@ -33,7 +32,8 @@ build_archive() {
     local archive=""
     local count=0
     if ! xcodebuild -project "$source_root/$project" -target "$target" -configuration Release \
-        -sdk "$sdk" ARCHS=arm64 ONLY_ACTIVE_ARCH=NO IPHONEOS_DEPLOYMENT_TARGET=16.0 \
+        -sdk iphoneos ARCHS=arm64 ONLY_ACTIVE_ARCH=NO IPHONEOS_DEPLOYMENT_TARGET=16.0 \
+        "SYSTEM_HEADER_SEARCH_PATHS=\$(inherited) \"$overlay/usr/local/include\"" \
         "RC_ProjectSourceVersion=$version" "SYMROOT=$output/products" "OBJROOT=$output/objects" \
         build >"$log" 2>&1; then
         printf '%s: Apple target build failed, see %s\n' "$name" "$(basename "$log")"
@@ -48,10 +48,10 @@ build_archive() {
         printf '%s: expected exactly one arm64 archive\n' "$name"
         return 1
     fi
-    if ! install -m 644 "$archive" "$sdk/usr/local/lib/dyld/$destination"; then
+    if ! install -m 644 "$archive" "$overlay/usr/local/lib/dyld/$destination"; then
         return 1
     fi
-    shasum -a 256 "$sdk/usr/local/lib/dyld/$destination" >>"$logs/archives.sha256"
+    shasum -a 256 "$overlay/usr/local/lib/dyld/$destination" >>"$logs/archives.sha256"
 }
 
 failed=0
@@ -62,7 +62,7 @@ build_archive libpthread libpthread/libpthread.xcodeproj 'libpthread dyld' \
 build_archive libc Libc/Libc.xcodeproj libc_dyld libc_dyld.a libc.a 1534.100.14 || failed=1
 
 if python3 "$tools_dir/build_full.py" "$source_root/dyld" "$sdk" \
-    --build "$work/full" --diagnose >"$logs/full-preflight.log" 2>&1; then
+    --build "$work/full" --overlay "$overlay" --diagnose >"$logs/full-preflight.log" 2>&1; then
     cp "$work/full/products.json" "$logs/products.json"
 else
     failed=1

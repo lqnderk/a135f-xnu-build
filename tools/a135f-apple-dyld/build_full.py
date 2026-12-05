@@ -41,11 +41,11 @@ SPI_HEADERS = (
 )
 
 
-def describe_inputs(apple, sdk):
+def describe_inputs(apple, sdk, overlay=None):
     for name, digest in PROJECT_FILES.items():
         if sha256((apple / name).read_bytes()).hexdigest() != digest:
             raise ValueError(f"{name}: expected the Apple dyld-{VERSION} source")
-    archive_dir = sdk / "usr/local/lib/dyld"
+    archive_dir = (overlay or sdk) / "usr/local/lib/dyld"
     archives = sorted(
         p.name for p in archive_dir.glob("*.a")
         if p.is_file() and not any(lib in str(p) for lib in ("libcompiler_rt", "libunwind", "libc++abi"))
@@ -55,8 +55,10 @@ def describe_inputs(apple, sdk):
         sdk / "usr/local/include",
         sdk / "System/Library/Frameworks/System.framework/PrivateHeaders",
     )
+    if overlay:
+        roots += (overlay / "usr/local/include",)
     headers = {
-        name: [str((root / name).relative_to(sdk)) for root in roots if (root / name).is_file()]
+        name: [str(root / name) for root in roots if (root / name).is_file()]
         for name in SPI_HEADERS
     }
     return {
@@ -128,19 +130,43 @@ def inspect_product(path, kind):
     }
 
 
-def build(apple, sdk, output, diagnose=False):
-    inputs = describe_inputs(apple, sdk)
+def build(apple, sdk, output, diagnose=False, overlay=None):
+    inputs = describe_inputs(apple, sdk, overlay)
     print(json.dumps(inputs, indent=2), flush=True)
     if not inputs["native_xcode_available"]:
         raise ValueError("the stock project needs xcodebuild and Apple's Mach-O linker")
     if not diagnose and (inputs["missing_bootstrap_archives"] or inputs["missing_headers"]):
         raise ValueError("the iPhoneOS SDK is missing bootstrap inputs required for this source revision")
     output.mkdir()
+    extra_settings = []
+    sdk_selector = sdk
+    if overlay:
+        # Keep Xcode's built-in SDK registration. Use a disposable copy of
+        # the source to redirect only Apple's static archive inventory.
+        native_sdk = subprocess.check_output(
+            ["xcrun", "--sdk", "iphoneos", "--show-sdk-path"], text=True).strip()
+        if Path(native_sdk).resolve() != sdk:
+            raise ValueError("the overlay requires the active public iPhoneOS SDK")
+        sdk_selector = "iphoneos"
+        copied = output / "apple-source"
+        shutil.copytree(apple, copied, ignore=shutil.ignore_patterns(".git"), symlinks=True)
+        apple = copied
+        recipe = apple / "build-scripts/configure-dyld-archives.sh"
+        original = recipe.read_text(encoding="utf-8")
+        selector = '${SDKROOT}/usr/local/lib/dyld/*.a'
+        if original.count(selector) != 1:
+            raise ValueError("upstream archive selector changed")
+        recipe.write_text(original.replace(selector, '"${DYLD_BOOTSTRAP_ARCHIVE_DIR}"/*.a'), encoding="utf-8")
+        extra_settings = [
+            f"DYLD_BOOTSTRAP_ARCHIVE_DIR={overlay / 'usr/local/lib/dyld'}",
+            f'SYSTEM_HEADER_SEARCH_PATHS=$(inherited) "{overlay / "usr/local/include"}"',
+        ]
     settings = [
-        "xcodebuild", "-project", apple / "dyld.xcodeproj", "-sdk", sdk, "-configuration", "Release",
+        "xcodebuild", "-project", apple / "dyld.xcodeproj", "-sdk", sdk_selector, "-configuration", "Release",
         "ARCHS=arm64", "ONLY_ACTIVE_ARCH=NO", "IPHONEOS_DEPLOYMENT_TARGET=16.0",
         f"RC_ProjectSourceVersion={VERSION}", f"SYMROOT={output / 'products'}",
         f"OBJROOT={output / 'objects'}",
+        *extra_settings,
     ]
     # The published device libdyld settings use Apple's internal embedded SDK
     # selector. Apply that same library list to the staged iPhoneOS SDK.
@@ -172,6 +198,8 @@ def main():
                         help="run both Apple targets on macOS with a reviewed source checkout and SDK")
     parser.add_argument("--diagnose", action="store_true",
                         help="attempt both targets even when the SDK inputs are incomplete")
+    parser.add_argument("--overlay", type=lambda value: Path(value).resolve(),
+                        help="additional headers and archives beside the active iPhoneOS SDK")
     args = parser.parse_args()
     if not args.sdk.is_dir():
         parser.error("SDK directory does not exist")
@@ -179,9 +207,9 @@ def main():
         parser.error("--diagnose requires --build")
     try:
         if args.build:
-            build(args.apple, args.sdk, args.build, diagnose=args.diagnose)
+            build(args.apple, args.sdk, args.build, diagnose=args.diagnose, overlay=args.overlay)
         else:
-            print(json.dumps(describe_inputs(args.apple, args.sdk), indent=2))
+            print(json.dumps(describe_inputs(args.apple, args.sdk, args.overlay), indent=2))
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"{error}\n")
 
