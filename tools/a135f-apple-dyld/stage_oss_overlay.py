@@ -178,6 +178,7 @@ def main():
         xnu_priv_count += len(staged)
 
     for rel_src, rel_dst in (
+        ("osfmk/arm64/asm.h", "mach/arm64/asm.h"),
         ("libsyscall/wrappers/_libkernel_init.h", "_libkernel_init.h"),
         ("libsyscall/wrappers/libproc/libproc.h", "libproc.h"),
         ("libsyscall/wrappers/libproc/libproc_internal.h", "libproc_internal.h"),
@@ -185,6 +186,19 @@ def main():
     ):
         if stage_file(xnu / rel_src, priv_hdrs / rel_dst, unifdef_bin=unifdef_bin):
             xnu_priv_count += 1
+
+    # Also stage official apple-oss-distributions/architecture (e.g. arm/asm_help.h)
+    arch_dir = src / "architecture"
+    arch_count = 0
+    if arch_dir.is_dir():
+        arch_count = len(stage_tree(
+            arch_dir,
+            local_inc / "architecture",
+            sdk_include=sdk_include / "architecture",
+            skip_existing_in_sdk=True,
+            recursive=True,
+        ))
+    manifest["counts"]["architecture_headers"] = arch_count
 
     # Also copy non-colliding XNU private headers into usr/local/include so both
     # <System/...> and direct <machine/cpu_capabilities.h> / <os/base_private.h> work
@@ -266,6 +280,69 @@ def main():
                   sdk_include=sdk_include, rel_check="dlfcn_private.h"):
         manifest["counts"]["dyld_private"] = 1
 
+    # 10. Generate Availability compatibility header for bridgeos/driverkit tokens
+    # omitted from public iPhoneOS 18.5 SDK AvailabilityInternal.h while preserving
+    # all iOS availability checks unchanged.
+    compat_lines = [
+        "/* Auto-generated SDK availability compatibility for Apple OSS headers */",
+        "#ifndef __A135F_AVAILABILITY_COMPAT_H__",
+        "#define __A135F_AVAILABILITY_COMPAT_H__",
+        "#ifndef __ASSEMBLER__",
+    ]
+    debug_lines = []
+    avail_files = [
+        sdk_include / "Availability.h",
+        sdk_include / "AvailabilityInternal.h",
+        sdk_include / "AvailabilityInternalLegacy.h",
+    ]
+    avail_text = ""
+    for af in avail_files:
+        if af.is_file():
+            avail_text += af.read_text(encoding="utf-8", errors="ignore") + "\n"
+    import re
+    defined_macros = set(re.findall(r"^\s*#\s*define\s+([A-Za-z0-9_]+)", avail_text, re.M))
+    # Mirror watchos macro patterns for bridgeos and driverkit only if absent in SDK.
+    watchos_defs = re.findall(
+        r"^\s*#\s*define\s+([A-Za-z0-9_]*watchos[A-Za-z0-9_]*)(\([^)]*\))?\s+(.+)$",
+        avail_text,
+        re.M,
+    )
+    for mname, margs, mbody in watchos_defs:
+        if not any(tok in mname for tok in ("API_A", "API_U", "API_D", "API_O", "PLATFORM_")):
+            continue
+        debug_lines.append(f"#define {mname}{margs} {mbody}")
+        for plat in ("bridgeos", "driverkit"):
+            pname = mname.replace("watchos", plat)
+            if pname in defined_macros:
+                continue
+            pbody = mbody.replace("watchos", plat)
+            compat_lines.append(f"#ifndef {pname}")
+            compat_lines.append(f"#define {pname}{margs} {pbody}")
+            compat_lines.append("#endif")
+            defined_macros.add(pname)
+    # Fallback explicit definitions if SDK used a different prefix pattern
+    for plat in ("bridgeos", "driverkit"):
+        fallbacks = (
+            (f"__API_AVAILABLE_PLATFORM_{plat}", "(x)", f"{plat},introduced=x"),
+            (f"__API_UNAVAILABLE_PLATFORM_{plat}", "", f"{plat},unavailable"),
+            (f"__API_DEPRECATED_PLATFORM_{plat}", "(x,y)", f"{plat},introduced=x,deprecated=y"),
+            (f"__API_OBSOLETED_PLATFORM_{plat}", "(x,y,z)", f"{plat},introduced=x,deprecated=y,obsoleted=z"),
+            (f"__API_A_{plat}", "(x)", f"{plat},introduced=x"),
+            (f"__API_U_{plat}", "", f"{plat},unavailable"),
+            (f"__API_D_{plat}", "(x,y)", f"{plat},introduced=x,deprecated=y"),
+            (f"__API_O_{plat}", "(x,y,z)", f"{plat},introduced=x,deprecated=y,obsoleted=z"),
+        )
+        for pname, pargs, pbody in fallbacks:
+            if pname not in defined_macros:
+                compat_lines.append(f"#ifndef {pname}")
+                compat_lines.append(f"#define {pname}{pargs} {pbody}")
+                compat_lines.append("#endif")
+                defined_macros.add(pname)
+    compat_lines.extend(["#endif /* !__ASSEMBLER__ */", "#endif /* __A135F_AVAILABILITY_COMPAT_H__ */", ""])
+    (overlay / "availability_compat.h").write_text("\n".join(compat_lines), encoding="utf-8")
+    (overlay / "availability-debug.txt").write_text("\n".join(debug_lines) + "\n", encoding="utf-8")
+    manifest["availability_compat_macros"] = len([l for l in compat_lines if l.startswith("#define ")]) - 1
+
     # Record verification status of key SPI headers
     key_checks = (
         "_simple.h",
@@ -280,6 +357,8 @@ def main():
         "libc_private.h",
         "subsystem.h",
         "machine/cpu_capabilities.h",
+        "mach/arm64/asm.h",
+        "architecture/arm/asm_help.h",
         "sys/kdebug_private.h",
         "kern/kcdata.h",
         "pthread/tsd_private.h",

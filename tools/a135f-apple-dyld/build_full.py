@@ -158,10 +158,24 @@ def build(apple, sdk, output, diagnose=False, overlay=None):
         if original.count(selector) != 1:
             raise ValueError("upstream archive selector changed")
         recipe.write_text(original.replace(selector, '"${DYLD_BOOTSTRAP_ARCHIVE_DIR}"/*.a'), encoding="utf-8")
+        pbl_script = apple / "build-scripts/prebuilt-loader-hash.sh"
+        if pbl_script.is_file():
+            pbl_txt = pbl_script.read_text(encoding="utf-8")
+            inject = f'-isystem "{overlay / "usr/local/include"}" -F "{overlay / "System/Library/Frameworks"}" '
+            if (overlay / "availability_compat.h").is_file():
+                inject += f'-include "{overlay / "availability_compat.h"}" '
+            pbl_script.write_text(pbl_txt.replace("-Ilsl ", f"-Ilsl {inject}"), encoding="utf-8")
+        compat_settings = []
+        if (overlay / "availability_compat.h").is_file():
+            compat_settings = [
+                f"GCC_PREFIX_HEADER={overlay / 'availability_compat.h'}",
+                "GCC_PRECOMPILE_PREFIX_HEADER=NO",
+            ]
         extra_settings = [
             f"DYLD_BOOTSTRAP_ARCHIVE_DIR={overlay / 'usr/local/lib/dyld'}",
-            f'SYSTEM_HEADER_SEARCH_PATHS=$(inherited) "{overlay / "usr/local/include"}" "{overlay / "System/Library/Frameworks/System.framework/Versions/B/PrivateHeaders"}"',
+            f'SYSTEM_HEADER_SEARCH_PATHS=$(inherited) "{overlay / "usr/local/include"}"',
             f'SYSTEM_FRAMEWORK_SEARCH_PATHS=$(inherited) "{overlay / "System/Library/Frameworks"}"',
+            *compat_settings,
         ]
     settings = [
         "xcodebuild", "-project", apple / "dyld.xcodeproj", "-sdk", sdk_selector, "-configuration", "Release",

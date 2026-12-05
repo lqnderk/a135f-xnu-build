@@ -89,8 +89,8 @@ def main():
     log_dir = args.work / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
 
-    priv_hdrs = args.overlay / "System/Library/Frameworks/System.framework/Versions/B/PrivateHeaders"
     local_inc = args.overlay / "usr/local/include"
+    compat_hdr = args.overlay / "availability_compat.h"
 
     base_flags = [
         clang,
@@ -103,7 +103,6 @@ def main():
         "-I", str(args.libplatform_src / "include"),
         "-I", str(args.libplatform_src / "internal"),
         "-isystem", str(local_inc),
-        "-isystem", str(priv_hdrs),
         "-fno-stack-protector",
         "-fdollars-in-identifiers",
         "-fno-common",
@@ -119,7 +118,12 @@ def main():
             continue
         stem = rel.replace("/", "_").replace("\\", "_")
         obj_path = obj_dir / f"{stem}.o"
-        extra = ["-std=gnu11"] if src_path.suffix == ".c" else ["-x", "assembler-with-cpp"]
+        if src_path.suffix == ".c":
+            extra = ["-std=gnu11"]
+            if compat_hdr.is_file():
+                extra += ["-include", str(compat_hdr)]
+        else:
+            extra = ["-x", "assembler-with-cpp"]
         if rel.startswith("src/os/"):
             extra.append("-I" + str(args.libplatform_src / "src/os/resolver"))
         cmd = [*base_flags, *extra, "-c", str(src_path), "-o", str(obj_path)]

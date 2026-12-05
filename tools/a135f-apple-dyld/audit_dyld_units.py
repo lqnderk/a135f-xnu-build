@@ -93,16 +93,15 @@ def extract_symbols(nm_bin, path, flags):
 
 
 def compile_group(name, sources, dyld_src, sdk, overlay, derived_dir, out_dir, clang, nm_bin, extra_defs):
-    priv_hdrs = overlay / "System/Library/Frameworks/System.framework/Versions/B/PrivateHeaders"
     local_inc = overlay / "usr/local/include"
+    compat_hdr = overlay / "availability_compat.h"
     obj_dir = out_dir / f"{name}-objects"
     log_dir = out_dir / f"{name}-logs"
     obj_dir.mkdir(parents=True, exist_ok=True)
     log_dir.mkdir(parents=True, exist_ok=True)
 
-    # Note: place -isystem for dyld/include AFTER SDK or match dyld.xcodeproj include order.
-    # For dyld/libdyld targets, project.pbxproj sets USER_HEADER_SEARCH_PATHS to
-    # ./dyld ./common ./libdyld ${DERIVED_FILE_DIR} and HEADER_SEARCH_PATHS to ./include.
+    # Keep PrivateHeaders ONLY under -F System.framework (and <System/...>),
+    # never as bare -isystem, so public SDK <sys/*> and <mach/*> are never shadowed.
     common_flags = [
         clang,
         "--target=arm64-apple-ios16.0",
@@ -118,10 +117,10 @@ def compile_group(name, sources, dyld_src, sdk, overlay, derived_dir, out_dir, c
         "-I", str(dyld_src / "lsl"),
         "-I", str(dyld_src / "libdyld_introspection"),
         "-I", str(dyld_src / "include"),
+        "-I", str(dyld_src / "include/mach-o"),
         "-I", str(dyld_src / "cache-builder"),
         "-I", str(dyld_src / "cache_builder"),
         "-isystem", str(local_inc),
-        "-isystem", str(priv_hdrs),
         *extra_defs,
     ]
 
@@ -135,8 +134,12 @@ def compile_group(name, sources, dyld_src, sdk, overlay, derived_dir, out_dir, c
         log_path = log_dir / f"{stem}.log"
         if src_path.suffix == ".cpp":
             lang_flags = ["-std=c++20", "-fno-exceptions", "-fno-rtti", "-D_LIBCPP_NO_EXCEPTIONS=1"]
+            if compat_hdr.is_file():
+                lang_flags += ["-include", str(compat_hdr)]
         elif src_path.suffix == ".c":
             lang_flags = ["-std=gnu2x"]
+            if compat_hdr.is_file():
+                lang_flags += ["-include", str(compat_hdr)]
         else:
             lang_flags = ["-x", "assembler-with-cpp"]
 
@@ -197,11 +200,19 @@ def main():
     derived_dir = args.output_dir / "derived"
     derived_dir.mkdir(parents=True, exist_ok=True)
 
-    # Generate PrebuiltLoader_version.h using Apple's upstream script if possible.
+    # Generate PrebuiltLoader_version.h using Apple's upstream script with overlay includes.
     pbl_script = args.dyld_src / "build-scripts/prebuilt-loader-hash.sh"
     if pbl_script.is_file():
+        script_txt = pbl_script.read_text(encoding="utf-8")
+        inject = f'-isystem "{args.overlay / "usr/local/include"}" -F "{args.overlay / "System/Library/Frameworks"}" '
+        compat = args.overlay / "availability_compat.h"
+        if compat.is_file():
+            inject += f'-include "{compat}" '
+        patched = script_txt.replace("-Ilsl ", f"-Ilsl {inject}")
+        tmp_script = derived_dir / "prebuilt-loader-hash.sh"
+        tmp_script.write_text(patched, encoding="utf-8")
         env = dict(**__import__("os").environ, DERIVED_FILE_DIR=str(derived_dir))
-        subprocess.run(["bash", str(pbl_script)], cwd=args.dyld_src, env=env,
+        subprocess.run(["bash", str(tmp_script)], cwd=args.dyld_src, env=env,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     # Collect symbols provided by all built open-source bootstrap archives

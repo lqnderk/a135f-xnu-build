@@ -26,12 +26,19 @@ fi
 python3 "$tools_dir/stage_oss_overlay.py" "$source_root" "$sdk" "$overlay" \
     >"$logs/overlay-stage.log" 2>&1
 cp "$overlay/overlay-manifest.json" "$logs/overlay-manifest.json"
+cp "$overlay/availability_compat.h" "$logs/availability_compat.h" 2>/dev/null || true
+cp "$overlay/availability-debug.txt" "$logs/availability-debug.txt" 2>/dev/null || true
 
 bsd_xcconfig="$overlay/CoreOSMakefiles/Xcode/BSD.xcconfig"
 if [[ ! -f "$bsd_xcconfig" ]]; then
     echo "Missing official CoreOSMakefiles BSD.xcconfig" >&2
     exit 1
 fi
+
+priv_hdrs="$overlay/System/Library/Frameworks/System.framework/Versions/B/PrivateHeaders"
+local_inc="$overlay/usr/local/include"
+fw_root="$overlay/System/Library/Frameworks"
+compat_hdr="$overlay/availability_compat.h"
 
 # Redirect only the CoreOSMakefiles BSD.xcconfig include in the disposable CI
 # checkouts to the pinned official Apple CoreOSMakefiles-79 copy.
@@ -52,9 +59,21 @@ PY
     fi
 done
 
-priv_hdrs="$overlay/System/Library/Frameworks/System.framework/Versions/B/PrivateHeaders"
-local_inc="$overlay/usr/local/include"
-fw_root="$overlay/System/Library/Frameworks"
+# Allow xnu/libsyscall/xcodescripts/compile-syscalls.pl to locate staged open-source
+# ARM64 syscall macros (<mach/arm/syscall_sw.h>) in the overlay alongside the SDK.
+compile_syscalls="$source_root/xnu/libsyscall/xcodescripts/compile-syscalls.pl"
+if [[ -f "$compile_syscalls" ]]; then
+    python3 - "$compile_syscalls" "$local_inc" "$source_root/xnu/osfmk" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+local_inc, osfmk = sys.argv[2], sys.argv[3]
+txt = p.read_text(encoding="utf-8")
+needle = '"/System/Library/Frameworks/System.framework/PrivateHeaders",'
+if needle in txt:
+    extra = f'{needle}\n\t"-I{local_inc}",\n\t"-I{osfmk}",'
+    p.write_text(txt.replace(needle, extra, 1), encoding="utf-8")
+PY
+fi
 
 record_archive() {
     local name="$1" archive="$2" destination="$3"
@@ -82,8 +101,9 @@ build_archive() {
     if ! xcodebuild -project "$source_root/$project" -target "$target" -configuration Release \
         -sdk iphoneos ARCHS=arm64 ONLY_ACTIVE_ARCH=NO IPHONEOS_DEPLOYMENT_TARGET=16.0 \
         CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= \
-        GCC_TREAT_WARNINGS_AS_ERRORS=NO \
-        "SYSTEM_HEADER_SEARCH_PATHS=\$(inherited) \"$local_inc\" \"$priv_hdrs\"" \
+        GCC_TREAT_WARNINGS_AS_ERRORS=NO LLVM_LTO=NO \
+        "GCC_PREFIX_HEADER=$compat_hdr" GCC_PRECOMPILE_PREFIX_HEADER=NO \
+        "SYSTEM_HEADER_SEARCH_PATHS=\$(inherited) \"$local_inc\"" \
         "SYSTEM_FRAMEWORK_SEARCH_PATHS=\$(inherited) \"$fw_root\"" \
         "RC_ProjectSourceVersion=$version" "SYMROOT=$output/products" "OBJROOT=$output/objects" \
         "$@" build >"$log" 2>&1; then
@@ -108,9 +128,7 @@ failed=0
 # 1. Libsyscall_static (libsystem_kernel.a)
 if ! build_archive libsystem_kernel xnu/libsyscall/Libsyscall.xcodeproj Libsyscall_static \
     libsystem_kernel.a libsystem_kernel.a 8796.141.3 \
-    "OTHER_MIGFLAGS=-novouchers -I\"$priv_hdrs\" -I\"$local_inc\" -I\"$sdk/usr/include\" -DKOBJECT_SERVER"; then
-    # If Xcode 16 rejected -arch armv7 inside mach_install_mig.sh, record that
-    # exact failure and retry once with MACHINE_ARCH=arm64 in the disposable script.
+    "OTHER_MIGFLAGS=-novouchers -I\"$local_inc\" -I\"$sdk/usr/include\" -DKOBJECT_SERVER"; then
     if grep -q "armv7" "$logs/libsystem_kernel.log"; then
         cp "$logs/libsystem_kernel.log" "$logs/libsystem_kernel.armv7-attempt.log"
         sed -i '' 's/MACHINE_ARCH=armv7/MACHINE_ARCH=arm64/' \
@@ -118,7 +136,7 @@ if ! build_archive libsystem_kernel xnu/libsyscall/Libsyscall.xcodeproj Libsysca
         rm -rf "$work/libsystem_kernel"
         build_archive libsystem_kernel xnu/libsyscall/Libsyscall.xcodeproj Libsyscall_static \
             libsystem_kernel.a libsystem_kernel.a 8796.141.3 \
-            "OTHER_MIGFLAGS=-novouchers -I\"$priv_hdrs\" -I\"$local_inc\" -I\"$sdk/usr/include\" -DKOBJECT_SERVER" \
+            "OTHER_MIGFLAGS=-novouchers -I\"$local_inc\" -I\"$sdk/usr/include\" -DKOBJECT_SERVER" \
             || failed=1
     else
         failed=1
@@ -130,9 +148,11 @@ build_archive libpthread libpthread/libpthread.xcodeproj 'libpthread dyld' \
     libpthread_dyld.a libpthread_dyld.a 514.100.2 || failed=1
 
 # 3. Libc libc_dyld (libc_dyld.a -> libc.a)
+# Keep SDK usr/include first for sys/cdefs.h feature macros and header patching.
 build_archive libc Libc/Libc.xcodeproj libc_dyld libc_dyld.a libc.a 1534.100.14 \
-    "SDK_SYSTEM_FRAMEWORK_HEADERS=$priv_hdrs" \
-    "SYSTEM_FRAMEWORK_HEADERS=$priv_hdrs" || failed=1
+    "SDK_SYSTEM_FRAMEWORK_HEADERS=$sdk/usr/include" \
+    "SYSTEM_FRAMEWORK_HEADERS=$sdk/usr/include" \
+    "WARNING_CFLAGS=-Wall -Wno-nullability-completeness" || failed=1
 
 # 4. libplatform dyld static archive (libplatform_dyld.a)
 if python3 "$tools_dir/build_libplatform_dyld.py" \
