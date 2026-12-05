@@ -386,6 +386,7 @@ def main():
         ("include/_libc_init.h", "_libc_init.h"),
         ("include/libc.h", "libc.h"),
         ("gen/thread_stack_pcs.h", "thread_stack_pcs.h"),
+        ("os/assumes.h", "os/assumes.h"),
     ):
         if stage_file(libc / rel_src, local_inc / rel_dst, sdk_include=sdk_include, rel_check=rel_dst):
             libc_count += 1
@@ -410,6 +411,9 @@ def main():
                                 sdk_include=sdk_include, skip_existing_in_sdk=True, recursive=False))
     lpt_count += len(stage_tree(lpt / "include/pthread", local_inc / "pthread",
                                 sdk_include=sdk_include / "pthread", skip_existing_in_sdk=True))
+    # Keep XNU's newer pthread/priority_private.h authoritative (defines _pthread_priority_relpri / _pthread_priority_has_qos)
+    if (priv_hdrs / "pthread/priority_private.h").is_file():
+        shutil.copyfile(priv_hdrs / "pthread/priority_private.h", local_inc / "pthread/priority_private.h")
     manifest["counts"]["libpthread_private"] = lpt_count
 
     # 8. libmalloc and libclosure private headers

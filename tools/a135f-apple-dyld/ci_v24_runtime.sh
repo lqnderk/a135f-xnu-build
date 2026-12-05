@@ -238,6 +238,21 @@ if block in txt and anchor in txt and txt.index(block) > txt.index(anchor):
 PY
 fi
 
+# In TARGET_OS_DRIVERKIT=1 mode, public iPhoneOS SDK <stdlib.h> hides BSD reallocf,
+# even though reallocf is exported by our official libc.a (Libc-1534.100.14).
+lm_src="$source_root/libmalloc/src/malloc.c"
+if [[ -f "$lm_src" ]]; then
+    python3 - "$lm_src" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+txt = p.read_text(encoding="utf-8")
+needle = "void *\nreallocarrayf("
+decl = "extern void *reallocf(void *, size_t);\n"
+if needle in txt and decl not in txt:
+    p.write_text(txt.replace(needle, decl + needle, 1), encoding="utf-8")
+PY
+fi
+
 # 5. v0.24 extended runtime archives: libclosure.a, libmalloc.a, libdispatch.a, libc_v24_extra.a
 if ! python3 "$tools_dir/build_v24_archives.py" \
     "$source_root" "$sdk" "$overlay" "$work/v24" "$work/archives" "$logs" \
