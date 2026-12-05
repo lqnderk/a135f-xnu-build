@@ -234,6 +234,7 @@ def main():
     # - mach/message.h (mach_msg2 / MACH64_SEND_KOBJECT_CALL for Libsyscall)
     # - mach/mach_traps.h (semaphore_*_trap prototypes for Libsyscall/mach/semaphore.c)
     # - mach/semaphore.h (SEMAPHORE_* private flags for Libsyscall)
+    # - mach/{host,task,thread}_special_ports.h (align special port counts with xnu-8796.141.3 port_descriptions.c)
     for force_rel in (
         "sys/attr.h",
         "sys/dirent.h",
@@ -243,6 +244,9 @@ def main():
         "mach/message.h",
         "mach/mach_traps.h",
         "mach/semaphore.h",
+        "mach/host_special_ports.h",
+        "mach/task_special_ports.h",
+        "mach/thread_special_ports.h",
     ):
         src_h = priv_hdrs / force_rel
         if src_h.is_file():
