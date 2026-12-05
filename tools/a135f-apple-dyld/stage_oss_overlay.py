@@ -9,9 +9,11 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
+import tempfile
 
 
 EXCLUDED_SUBTREES = (
@@ -25,27 +27,83 @@ KERNEL_ONLY_HEADERS = (
     "libkern/os/log_private.h",
 )
 
+# Matches XNU MakeInc.def SPINCFRAME_UNIFDEF for System.framework/PrivateHeaders.
+UNIFDEF_FLAGS = (
+    "-UMACH_KERNEL_PRIVATE",
+    "-UBSD_KERNEL_PRIVATE",
+    "-UIOKIT_KERNEL_PRIVATE",
+    "-ULIBKERN_KERNEL_PRIVATE",
+    "-ULIBSA_KERNEL_PRIVATE",
+    "-UPEXPERT_KERNEL_PRIVATE",
+    "-UXNU_KERNEL_PRIVATE",
+    "-UKERNEL_PRIVATE",
+    "-UKERNEL",
+    "-DPRIVATE",
+    "-UDRIVERKIT",
+    "-U_OPEN_SOURCE_",
+    "-U__OPEN_SOURCE__",
+)
 
-def install_header(src, dst, unifdef_bin=None):
+_CLANG_PRED_RE = re.compile(
+    r"__(?:has_feature|has_extension|has_builtin|has_attribute|has_c_attribute|has_cpp_attribute|has_include|has_include_next)\s*\([^)]*\)"
+)
+
+
+def install_header(src, dst, unifdef_bin=None, stats=None):
     dst.parent.mkdir(parents=True, exist_ok=True)
     if unifdef_bin and src.suffix == ".h":
         # Match XNU installhdrs header sanitation: remove kernel-only guards,
         # keep PRIVATE definitions. unifdef returns 0 (unchanged) or 1 (edited).
         proc = subprocess.run(
-            [unifdef_bin, "-UKERNEL", "-UKERNEL_PRIVATE", "-UXNU_KERNEL_PRIVATE",
-             "-DPRIVATE", str(src)],
+            [unifdef_bin, *UNIFDEF_FLAGS, str(src)],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )
         if proc.returncode in (0, 1):
             dst.write_bytes(proc.stdout)
             return True
+        # BSD unifdef exits 2 on Clang function-like predicates such as
+        # '#if __has_feature(address_sanitizer)' in bsd/sys/commpage.h.
+        # Mask those predicates as opaque identifiers so unifdef can still
+        # sanitize KERNEL/PRIVATE guards, then restore them verbatim.
+        raw = src.read_text(encoding="utf-8", errors="surrogateescape")
+        saved = {}
+
+        def _mask(match):
+            key = f"__A135F_UNIFDEF_PRED_{len(saved)}__"
+            saved[key] = match.group(0)
+            return key
+
+        masked = _CLANG_PRED_RE.sub(_mask, raw)
+        if saved:
+            with tempfile.NamedTemporaryFile("w", suffix=".h", delete=False,
+                                             encoding="utf-8", errors="surrogateescape") as tf:
+                tf.write(masked)
+                tmp_path = Path(tf.name)
+            try:
+                proc2 = subprocess.run(
+                    [unifdef_bin, *UNIFDEF_FLAGS, str(tmp_path)],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
+            finally:
+                tmp_path.unlink(missing_ok=True)
+            if proc2.returncode in (0, 1):
+                out_text = proc2.stdout.decode("utf-8", errors="surrogateescape")
+                for key, orig in saved.items():
+                    out_text = out_text.replace(key, orig)
+                dst.write_bytes(out_text.encode("utf-8", errors="surrogateescape"))
+                if stats is not None:
+                    stats["unifdef_masked_ok"] = stats.get("unifdef_masked_ok", 0) + 1
+                return True
+        if stats is not None:
+            stats.setdefault("unifdef_fallback", []).append(src.name)
     shutil.copyfile(src, dst)
     return True
 
 
 def stage_tree(src_dir, dst_dir, sdk_include=None, unifdef_bin=None, skip_existing_in_sdk=False,
-               recursive=True):
+               recursive=True, stats=None):
     staged = []
     if not src_dir.is_dir():
         return staged
@@ -63,7 +121,7 @@ def stage_tree(src_dir, dst_dir, sdk_include=None, unifdef_bin=None, skip_existi
             if (sdk_include / rel).exists():
                 continue
         dst = dst_dir / rel
-        install_header(src, dst, unifdef_bin=unifdef_bin)
+        install_header(src, dst, unifdef_bin=unifdef_bin, stats=stats)
         staged.append(rel_posix)
     return staged
 
@@ -98,7 +156,14 @@ def main():
     sdk = args.sdk_root
     overlay = args.overlay_root
     sdk_include = sdk / "usr/include"
-    unifdef_bin = shutil.which("unifdef") if sys.platform == "darwin" else None
+    unifdef_bin = None
+    if sys.platform == "darwin":
+        try:
+            unifdef_bin = subprocess.check_output(
+                ["xcrun", "-find", "unifdef"], text=True
+            ).strip()
+        except Exception:
+            unifdef_bin = shutil.which("unifdef")
 
     priv_hdrs = overlay / "System/Library/Frameworks/System.framework/Versions/B/PrivateHeaders"
     local_inc = overlay / "usr/local/include"
@@ -161,6 +226,7 @@ def main():
     # 3. XNU private headers -> System.framework/Versions/B/PrivateHeaders
     xnu = src / "xnu"
     xnu_priv_count = 0
+    unifdef_stats = {}
     xnu_mappings = (
         ("bsd/sys", "sys", True),
         ("bsd/pthread", "pthread", False),
@@ -198,8 +264,10 @@ def main():
             priv_hdrs / rel_dst,
             unifdef_bin=unifdef_bin,
             recursive=recursive,
+            stats=unifdef_stats,
         )
         xnu_priv_count += len(staged)
+    manifest["unifdef_stats"] = unifdef_stats
 
     for rel_src, rel_dst in (
         ("osfmk/arm64/asm.h", "mach/arm64/asm.h"),
