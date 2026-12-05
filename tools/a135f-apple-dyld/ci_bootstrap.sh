@@ -103,7 +103,7 @@ build_archive() {
         CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= \
         GCC_TREAT_WARNINGS_AS_ERRORS=NO LLVM_LTO=NO \
         "GCC_PREFIX_HEADER=$compat_hdr" GCC_PRECOMPILE_PREFIX_HEADER=NO \
-        "SYSTEM_HEADER_SEARCH_PATHS=\$(inherited) \"$local_inc\"" \
+        "SYSTEM_HEADER_SEARCH_PATHS=\"$local_inc\" \$(inherited)" \
         "SYSTEM_FRAMEWORK_SEARCH_PATHS=\$(inherited) \"$fw_root\"" \
         "RC_ProjectSourceVersion=$version" "SYMROOT=$output/products" "OBJROOT=$output/objects" \
         "$@" build >"$log" 2>&1; then
@@ -126,9 +126,10 @@ build_archive() {
 failed=0
 
 # 1. Libsyscall_static (libsystem_kernel.a)
+mig_flags="-novouchers -I\"$source_root/xnu/osfmk\" -I\"$local_inc\" -I\"$sdk/usr/include\" -DKOBJECT_SERVER"
 if ! build_archive libsystem_kernel xnu/libsyscall/Libsyscall.xcodeproj Libsyscall_static \
     libsystem_kernel.a libsystem_kernel.a 8796.141.3 \
-    "OTHER_MIGFLAGS=-novouchers -I\"$local_inc\" -I\"$sdk/usr/include\" -DKOBJECT_SERVER"; then
+    "OTHER_MIGFLAGS=$mig_flags"; then
     if grep -q "armv7" "$logs/libsystem_kernel.log"; then
         cp "$logs/libsystem_kernel.log" "$logs/libsystem_kernel.armv7-attempt.log"
         sed -i '' 's/MACHINE_ARCH=armv7/MACHINE_ARCH=arm64/' \
@@ -136,11 +137,19 @@ if ! build_archive libsystem_kernel xnu/libsyscall/Libsyscall.xcodeproj Libsysca
         rm -rf "$work/libsystem_kernel"
         build_archive libsystem_kernel xnu/libsyscall/Libsyscall.xcodeproj Libsyscall_static \
             libsystem_kernel.a libsystem_kernel.a 8796.141.3 \
-            "OTHER_MIGFLAGS=-novouchers -I\"$local_inc\" -I\"$sdk/usr/include\" -DKOBJECT_SERVER" \
+            "OTHER_MIGFLAGS=$mig_flags" \
             || failed=1
     else
         failed=1
     fi
+fi
+
+# Propagate generated private MIG headers (notably mach/mach_vm.h, which public
+# iPhoneOS SDK replaces with an '#error unsupported' stub) into the overlay.
+mig_local_mach="$work/libsystem_kernel/products/Release-iphoneos/mig_hdr/local/include/mach"
+if [[ -d "$mig_local_mach" ]]; then
+    mkdir -p "$local_inc/mach"
+    cp -f "$mig_local_mach"/*.h "$local_inc/mach/" 2>/dev/null || true
 fi
 
 # 2. libpthread dyld (libpthread_dyld.a)

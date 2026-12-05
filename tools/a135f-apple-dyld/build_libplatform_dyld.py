@@ -119,13 +119,19 @@ def main():
         stem = rel.replace("/", "_").replace("\\", "_")
         obj_path = obj_dir / f"{stem}.o"
         if src_path.suffix == ".c":
-            extra = ["-std=gnu11"]
+            extra = ["-std=gnu11", "-Wno-int-conversion"]
             if compat_hdr.is_file():
                 extra += ["-include", str(compat_hdr)]
         else:
             extra = ["-x", "assembler-with-cpp"]
         if rel.startswith("src/os/"):
-            extra.append("-I" + str(args.libplatform_src / "src/os/resolver"))
+            # Match upstream libplatform/xcodeconfig/os.xcconfig line 23
+            extra += [
+                "-I" + str(args.libplatform_src / "src/os/resolver"),
+                "-UOSSPINLOCK_USE_INLINED",
+                "-DOSSPINLOCK_USE_INLINED=0",
+                "-DOSSPINLOCK_DEPRECATED=0",
+            ]
         cmd = [*base_flags, *extra, "-c", str(src_path), "-o", str(obj_path)]
         proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         (log_dir / f"{stem}.log").write_text(proc.stdout, encoding="utf-8")

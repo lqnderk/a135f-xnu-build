@@ -154,6 +154,7 @@ def main():
     xnu_priv_count = 0
     xnu_mappings = (
         ("bsd/sys", "sys", True),
+        ("bsd/pthread", "pthread", False),
         ("bsd/net", "net", False),
         ("bsd/netinet", "netinet", False),
         ("bsd/bsm", "bsm", False),
@@ -166,6 +167,7 @@ def main():
         ("libkern/os", "os", True),
         ("libsyscall/os", "os", True),
         ("EXTERNAL_HEADERS/architecture", "architecture", True),
+        ("EXTERNAL_HEADERS/mach-o", "mach-o", True),
         ("EXTERNAL_HEADERS/sys", "sys", True),
     )
     for rel_src, rel_dst, recursive in xnu_mappings:
@@ -210,6 +212,14 @@ def main():
         skip_existing_in_sdk=True,
         recursive=True,
     ))
+    # Explicitly expose XNU's unifdef-cleaned PRIVATE extensions for sys/dirent.h
+    # (getdirentries64_flags_t for Libc) and sys/event.h (struct kevent_qos_s for
+    # sys/proc_info.h and Libsyscall), which public iPhoneOS SDK strips out.
+    for force_rel in ("sys/dirent.h", "sys/event.h"):
+        src_h = priv_hdrs / force_rel
+        if src_h.is_file():
+            shutil.copyfile(src_h, local_inc / force_rel)
+            xnu_local_count += 1
     manifest["counts"]["xnu_private_headers"] = xnu_priv_count
     manifest["counts"]["xnu_local_non_colliding"] = xnu_local_count
 
