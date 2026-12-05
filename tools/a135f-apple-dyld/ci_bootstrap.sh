@@ -72,6 +72,42 @@ shopt -s nullglob
 for log in "$work"/full/*.build.log; do
     cp "$log" "$logs/"
 done
+
+# Test real translation units even if Xcode rejects project configuration or
+# provisioning early. These objects are diagnostic and never linked or uploaded.
+if [[ "$failed" != 0 ]]; then
+    clang="$(xcrun --sdk iphoneos --find clang)"
+    mkdir -p "$work/clang-objects"
+    compiler_flags=(
+        --target=arm64-apple-ios16.0 -mcpu=cortex-a55 -isysroot "$sdk" -fblocks
+        -I "$overlay/usr/local/include" -I "$source_root/Libc/darwin"
+        -I "$source_root/dyld/include" -I "$source_root/dyld/dyld"
+        -I "$source_root/dyld/common" -I "$source_root/dyld/libdyld"
+    )
+    compile_unit() {
+        local name="$1" source="$2"
+        shift 2
+        if "$clang" "${compiler_flags[@]}" "$@" -c "$source_root/$source" \
+            -o "$work/clang-objects/$name.o" >"$logs/clang-$name.log" 2>&1; then
+            printf '%s: compiled original source to an object\n' "$name" |
+                tee -a "$logs/clang-results.txt"
+        else
+            printf '%s: Apple Clang rejected the source\n' "$name" |
+                tee -a "$logs/clang-results.txt"
+        fi
+    }
+    compile_unit dyld-main dyld/dyld/dyldMain.cpp -std=c++20 -DBUILDING_DYLD=1
+    compile_unit dyld-loader dyld/dyld/Loader.cpp -std=c++20 -DBUILDING_DYLD=1
+    compile_unit dyld-glue dyld/dyld/glue.c -std=gnu2x -DBUILDING_DYLD=1
+    compile_unit libdyld-glue dyld/libdyld/libdyldGlue.cpp -std=c++20 -DBUILDING_LIBDYLD=1
+    compile_unit libc-subsystem Libc/darwin/subsystem.c -std=gnu11
+    compile_unit libsyscall-mach-init xnu/libsyscall/mach/mach_init.c -std=gnu11
+    compile_unit libpthread libpthread/src/pthread.c -std=gnu11 -DVARIANT_DYLD=1 \
+        -I "$source_root/libpthread/private"
+    compile_unit libplatform libplatform/src/init.c -std=gnu11 \
+        -I "$source_root/libplatform/include" -I "$source_root/libplatform/internal"
+fi
+
 for log in "$logs"/*.log; do
     printf '\n%s\n' "$(basename "$log")"
     grep -m 12 -Ei 'fatal error:|error:|failed|undefined symbol' "$log" || true
