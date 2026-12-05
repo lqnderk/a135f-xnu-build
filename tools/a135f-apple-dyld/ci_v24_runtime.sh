@@ -173,6 +173,20 @@ if [[ -d "$mig_pub_mach" ]]; then
     done
 fi
 
+# Declare _os_xbs_chrooted (defined in xnu/libsyscall/wrappers/_libkernel_init.c
+# and exported by libsystem_kernel.a) for libpthread/src/pthread_mutex.c.
+pmtx_src="$source_root/libpthread/src/pthread_mutex.c"
+if [[ -f "$pmtx_src" ]]; then
+    python3 - "$pmtx_src" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+txt = p.read_text(encoding="utf-8")
+decl = "extern bool _os_xbs_chrooted;\n"
+if decl not in txt:
+    p.write_text(txt.replace('#include "internal.h"\n', '#include "internal.h"\n' + decl, 1), encoding="utf-8")
+PY
+fi
+
 # 2. Full official libpthread (libpthread generic -> libpthread.a with __pthread_init,
 #    pthread_tsd.c, pthread_asm.s thread_start/start_wqthread, workqueue APIs)
 mkdir -p "$overlay/libpthread_spis"

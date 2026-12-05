@@ -279,6 +279,20 @@ def build_libdispatch(src_root: Path, sdk: Path, overlay: Path, work: Path, arch
         if src_h.is_file():
             (fh_hdr_dir / h).write_bytes(src_h.read_bytes())
 
+    # Generate config/config_ac.h from upstream config/config.h with modern iOS
+    # settings (os/tsd.h + pthread/tsd_private.h instead of removed pthread_machdep.h,
+    # non-ObjC mode).
+    cfg_dir = work / "libdispatch/config"
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    cfg_txt = (ld_dir / "config/config.h").read_text(encoding="utf-8")
+    for macro, val in (
+        ("HAVE_PTHREAD_MACHDEP_H", "0"),
+        ("HAVE_OBJC", "0"),
+        ("HAVE_LEAKS", "0"),
+    ):
+        cfg_txt = cfg_txt.replace(f"#define {macro} 1", f"#define {macro} {val}")
+    (cfg_dir / "config_ac.h").write_text(cfg_txt, encoding="utf-8")
+
     common = [
         "-arch", "arm64",
         "-miphoneos-version-min=16.0",
@@ -297,6 +311,7 @@ def build_libdispatch(src_root: Path, sdk: Path, overlay: Path, work: Path, arch
         "-DDISPATCH_USE_DIRECT_TSD=1",
         "-DHAVE_PTHREAD_WORKQUEUES=1",
         "-DHAVE__PTHREAD_WORKQUEUE_INIT=1",
+        "-I", str(work / "libdispatch"),
         "-I", str(mig_dir),
         "-I", str(ld_dir),
         "-I", str(ld_dir / "src"),
@@ -353,6 +368,7 @@ def build_libc_extra(src_root: Path, sdk: Path, overlay: Path, work: Path, archi
         "-D_FORTIFY_SOURCE=0",
         "-I", str(lc_dir / "fbsdcompat"),
         "-I", str(lc_dir / "include/FreeBSD"),
+        "-I", str(lc_dir / "locale"),
         "-I", str(lc_dir / "locale/FreeBSD"),
         "-I", str(lc_dir / "stdlib/FreeBSD"),
         "-I", str(lc_dir / "stdio/FreeBSD"),

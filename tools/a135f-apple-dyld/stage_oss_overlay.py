@@ -425,10 +425,16 @@ def main():
             lc_count += 1
     manifest["counts"]["libclosure_private"] = lc_count
 
-    # 9. dyld private header dlfcn_private.h
-    if stage_file(src / "dyld/include/dlfcn_private.h", local_inc / "dlfcn_private.h",
-                  sdk_include=sdk_include, rel_check="dlfcn_private.h"):
-        manifest["counts"]["dyld_private"] = 1
+    # 9. dyld private headers (dlfcn_private.h, mach-o/dyld_priv.h)
+    dyld_priv_count = 0
+    for rel_src, rel_dst in (
+        ("include/dlfcn_private.h", "dlfcn_private.h"),
+        ("include/mach-o/dyld_priv.h", "mach-o/dyld_priv.h"),
+    ):
+        if stage_file(src / "dyld" / rel_src, local_inc / rel_dst,
+                      sdk_include=sdk_include, rel_check=rel_dst):
+            dyld_priv_count += 1
+    manifest["counts"]["dyld_private"] = dyld_priv_count
 
     # 10. Generate Availability compatibility header for bridgeos/driverkit tokens
     # omitted from public iPhoneOS 18.5 SDK AvailabilityInternal.h while preserving
