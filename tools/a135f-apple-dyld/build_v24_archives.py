@@ -177,6 +177,8 @@ def build_libmalloc(src_root: Path, sdk: Path, overlay: Path, work: Path, archiv
         "-DMALLOC_TARGET_DK_OSX=0",
         "-DDARWINTEST=1",
         "-D__NANO_ZONE_H",
+        "-DOS_VARIANT_NOTRESOLVED=1",
+        "-DOS_VARIANT_RESOLVED=1",
         "-D_DARWIN_C_SOURCE",
         "-D_FORTIFY_SOURCE=0",
         "-DNDEBUG",
@@ -307,6 +309,7 @@ def build_libdispatch(src_root: Path, sdk: Path, overlay: Path, work: Path, arch
         "-DOS_OBJECT_HAVE_OBJC_SUPPORT=0",
         "-DDISPATCH_SEND_ACTIVITY_IN_MSGV=0",
         "-DOS_ATOMIC_CONFIG_MEMORY_ORDER_DEPENDENCY=1",
+        "-D__PTHREAD_EXPOSE_INTERNALS__=1",
         "-DDISPATCH_USE_DTRACE=0",
         "-DDISPATCH_USE_RESOLVERS=0",
         "-DHAVE_MACH=1",
@@ -340,6 +343,11 @@ def build_libdispatch(src_root: Path, sdk: Path, overlay: Path, work: Path, arch
         is_cxx = src.suffix == ".cpp"
         comp = clangxx if is_cxx else clang
         extra = ["-std=gnu++11", "-fno-exceptions", "-fno-rtti"] if is_cxx else ["-std=gnu11"]
+        if label == "src/workgroup.c":
+            # work_interval_instance_* have no open declaration/definition in
+            # xnu-8796.141.3. Emit honest undefined references (listed by the
+            # symbol audit) instead of fabricating stubs.
+            extra = extra + ["-Wno-error=implicit-function-declaration"]
         rc, err = compile_unit(comp, common + extra, src, obj)
         results[label] = {"rc": rc, "stderr": err[-2000:] if rc else ""}
         if rc == 0:
