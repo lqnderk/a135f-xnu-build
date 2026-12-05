@@ -382,6 +382,7 @@ def main():
         ("darwin/os_variant_private.h", "os/variant_private.h"),
         ("include/crt_externs.h", "crt_externs.h"),
         ("include/_libc_init.h", "_libc_init.h"),
+        ("gen/thread_stack_pcs.h", "thread_stack_pcs.h"),
     ):
         if stage_file(libc / rel_src, local_inc / rel_dst, sdk_include=sdk_include, rel_check=rel_dst):
             libc_count += 1
@@ -400,6 +401,8 @@ def main():
     lpt_count = 0
     lpt_count += len(stage_tree(lpt / "private/pthread", local_inc / "pthread",
                                 sdk_include=sdk_include / "pthread", skip_existing_in_sdk=True))
+    lpt_count += len(stage_tree(lpt / "private/sys", local_inc / "sys",
+                                sdk_include=sdk_include / "sys", skip_existing_in_sdk=True))
     lpt_count += len(stage_tree(lpt / "private", local_inc,
                                 sdk_include=sdk_include, skip_existing_in_sdk=True, recursive=False))
     lpt_count += len(stage_tree(lpt / "include/pthread", local_inc / "pthread",
@@ -414,9 +417,10 @@ def main():
     manifest["counts"]["libmalloc_private"] = lm_count
 
     lc_count = 0
-    if stage_file(src / "libclosure/Block_private.h", local_inc / "Block_private.h",
-                  sdk_include=sdk_include, rel_check="Block_private.h"):
-        lc_count += 1
+    for hdr in ("Block.h", "Block_private.h"):
+        if stage_file(src / "libclosure" / hdr, local_inc / hdr,
+                      sdk_include=sdk_include, rel_check=hdr):
+            lc_count += 1
     manifest["counts"]["libclosure_private"] = lc_count
 
     # 9. dyld private header dlfcn_private.h
