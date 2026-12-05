@@ -213,6 +213,31 @@ else
     failed=1
 fi
 
+# In libdispatch-1415.140.2/src/queue_internal.h, struct dispatch_workloop_attr_s
+# (line 482) embeds dispatch_pthread_root_queue_observer_hooks_s by value before
+# its typedef at line 696. Hoist the typedef above dispatch_workloop_attr_s in
+# the disposable CI checkout.
+qint_src="$source_root/libdispatch/src/queue_internal.h"
+if [[ -f "$qint_src" ]]; then
+    python3 - "$qint_src" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+txt = p.read_text(encoding="utf-8")
+block = (
+    "typedef struct dispatch_pthread_root_queue_observer_hooks_s {\n"
+    "\tvoid (*queue_will_execute)(dispatch_queue_t queue);\n"
+    "\tvoid (*queue_did_execute)(dispatch_queue_t queue);\n"
+    "} dispatch_pthread_root_queue_observer_hooks_s;\n"
+    "typedef dispatch_pthread_root_queue_observer_hooks_s\n"
+    "\t\t*dispatch_pthread_root_queue_observer_hooks_t;\n"
+)
+anchor = "typedef struct dispatch_workloop_attr_s *dispatch_workloop_attr_t;\n"
+if block in txt and anchor in txt and txt.index(block) > txt.index(anchor):
+    txt = txt.replace(block, "", 1).replace(anchor, block + "\n" + anchor, 1)
+    p.write_text(txt, encoding="utf-8")
+PY
+fi
+
 # 5. v0.24 extended runtime archives: libclosure.a, libmalloc.a, libdispatch.a, libc_v24_extra.a
 if ! python3 "$tools_dir/build_v24_archives.py" \
     "$source_root" "$sdk" "$overlay" "$work/v24" "$work/archives" "$logs" \
