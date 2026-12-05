@@ -164,6 +164,7 @@ def main():
         ("osfmk/mach", "mach", True),
         ("osfmk/kern", "kern", False),
         ("osfmk/vm", "vm", False),
+        ("libkern/firehose", "firehose", False),
         ("libkern/os", "os", True),
         ("libsyscall/os", "os", True),
         ("EXTERNAL_HEADERS/architecture", "architecture", True),
@@ -212,13 +213,25 @@ def main():
         skip_existing_in_sdk=True,
         recursive=True,
     ))
-    # Explicitly expose XNU's unifdef-cleaned PRIVATE extensions for sys/dirent.h
-    # (getdirentries64_flags_t for Libc) and sys/event.h (struct kevent_qos_s for
-    # sys/proc_info.h and Libsyscall), which public iPhoneOS SDK strips out.
-    for force_rel in ("sys/dirent.h", "sys/event.h"):
+    # Explicitly expose XNU's unifdef-cleaned PRIVATE extensions whose PRIVATE
+    # sections are stripped out of public iPhoneOS SDK headers:
+    # - sys/dirent.h (getdirentries64_flags_t for Libc)
+    # - sys/event.h (struct kevent_qos_s for sys/proc_info.h / Libsyscall / dyld)
+    # - mach/thread_switch.h (SWITCH_OPTION_OSLOCK_DEPRESS for libplatform)
+    # - mach/thread_policy.h (thread_qos_t / THREAD_QOS_* for libpthread)
+    # - mach/message.h (mach_msg2 / MACH64_SEND_KOBJECT_CALL for Libsyscall)
+    for force_rel in (
+        "sys/dirent.h",
+        "sys/event.h",
+        "mach/thread_switch.h",
+        "mach/thread_policy.h",
+        "mach/message.h",
+    ):
         src_h = priv_hdrs / force_rel
         if src_h.is_file():
-            shutil.copyfile(src_h, local_inc / force_rel)
+            dst_h = local_inc / force_rel
+            dst_h.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src_h, dst_h)
             xnu_local_count += 1
     manifest["counts"]["xnu_private_headers"] = xnu_priv_count
     manifest["counts"]["xnu_local_non_colliding"] = xnu_local_count

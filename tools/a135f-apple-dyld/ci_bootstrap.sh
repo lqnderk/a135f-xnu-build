@@ -75,6 +75,21 @@ if needle in txt:
 PY
 fi
 
+# Allow xnu/libsyscall/xcodescripts/mach_install_mig.sh to keep upstream
+# MACHINE_ARCH=armv7 (required so mach_vm_internal.h matches vm_map.h) even when
+# the outer ARM64 build sets IPHONEOS_DEPLOYMENT_TARGET=16.0 (armv7 max is 10.0).
+mig_script="$source_root/xnu/libsyscall/xcodescripts/mach_install_mig.sh"
+if [[ -f "$mig_script" ]]; then
+    python3 - "$mig_script" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+txt = p.read_text(encoding="utf-8")
+needle = 'export MIGCC'
+if needle in txt and 'IPHONEOS_DEPLOYMENT_TARGET=10.0' not in txt:
+    p.write_text(txt.replace(needle, needle + '\nexport IPHONEOS_DEPLOYMENT_TARGET=10.0', 1), encoding="utf-8")
+PY
+fi
+
 record_archive() {
     local name="$1" archive="$2" destination="$3"
     if [[ ! -f "$archive" ]] || [[ "$(xcrun lipo -archs "$archive")" != arm64 ]]; then
@@ -127,22 +142,9 @@ failed=0
 
 # 1. Libsyscall_static (libsystem_kernel.a)
 mig_flags="-novouchers -I\"$source_root/xnu/osfmk\" -I\"$local_inc\" -I\"$sdk/usr/include\" -DKOBJECT_SERVER"
-if ! build_archive libsystem_kernel xnu/libsyscall/Libsyscall.xcodeproj Libsyscall_static \
+build_archive libsystem_kernel xnu/libsyscall/Libsyscall.xcodeproj Libsyscall_static \
     libsystem_kernel.a libsystem_kernel.a 8796.141.3 \
-    "OTHER_MIGFLAGS=$mig_flags"; then
-    if grep -q "armv7" "$logs/libsystem_kernel.log"; then
-        cp "$logs/libsystem_kernel.log" "$logs/libsystem_kernel.armv7-attempt.log"
-        sed -i '' 's/MACHINE_ARCH=armv7/MACHINE_ARCH=arm64/' \
-            "$source_root/xnu/libsyscall/xcodescripts/mach_install_mig.sh"
-        rm -rf "$work/libsystem_kernel"
-        build_archive libsystem_kernel xnu/libsyscall/Libsyscall.xcodeproj Libsyscall_static \
-            libsystem_kernel.a libsystem_kernel.a 8796.141.3 \
-            "OTHER_MIGFLAGS=$mig_flags" \
-            || failed=1
-    else
-        failed=1
-    fi
-fi
+    "OTHER_MIGFLAGS=$mig_flags" || failed=1
 
 # Propagate generated private MIG headers (notably mach/mach_vm.h, which public
 # iPhoneOS SDK replaces with an '#error unsupported' stub) into the overlay.
@@ -153,8 +155,11 @@ if [[ -d "$mig_local_mach" ]]; then
 fi
 
 # 2. libpthread dyld (libpthread_dyld.a)
+# Include libpthread/include/pthread so #include "pthread_spis.h" resolves to
+# libpthread's matching header instead of iOS 18.5 SDK's newer pthread_spis.h.
 build_archive libpthread libpthread/libpthread.xcodeproj 'libpthread dyld' \
-    libpthread_dyld.a libpthread_dyld.a 514.100.2 || failed=1
+    libpthread_dyld.a libpthread_dyld.a 514.100.2 \
+    "HEADER_SEARCH_PATHS=\$(inherited) \"$source_root/libpthread/include/pthread\"" || failed=1
 
 # 3. Libc libc_dyld (libc_dyld.a -> libc.a)
 # Keep SDK usr/include first for sys/cdefs.h feature macros and header patching.
