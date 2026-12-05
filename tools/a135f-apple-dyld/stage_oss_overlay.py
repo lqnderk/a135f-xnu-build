@@ -166,6 +166,7 @@ def main():
         ("bsd/pthread", "pthread", False),
         ("bsd/net", "net", False),
         ("bsd/netinet", "netinet", False),
+        ("bsd/netinet6", "netinet6", False),
         ("bsd/nfs", "nfs", False),
         ("bsd/skywalk", "skywalk", False),
         ("bsd/skywalk/core", "skywalk", False),
@@ -248,6 +249,7 @@ def main():
     # - sys/fcntl.h (F_OFD_* / F_OPENFROM for Libsyscall/wrappers/fcntl.c & open-base.c)
     # - sys/resource.h (IOPOL_CMD_GET / IOPOL_CMD_SET for Libsyscall/wrappers/getiopolicy_np.c)
     # - mach/mach_time.h (mach_boottime_usec / mach_get_times for Libsyscall/wrappers/mach_*.c)
+    # - net/if_var.h, netinet/in.h, netinet/tcp.h (PRIVATE sub-includes for Skywalk wrappers)
     for force_rel in (
         "sys/attr.h",
         "sys/dirent.h",
@@ -255,6 +257,9 @@ def main():
         "sys/proc.h",
         "sys/fcntl.h",
         "sys/resource.h",
+        "net/if_var.h",
+        "netinet/in.h",
+        "netinet/tcp.h",
         "mach/thread_switch.h",
         "mach/thread_policy.h",
         "mach/message.h",
@@ -399,7 +404,18 @@ def main():
                 compat_lines.append(f"#define {pname}{pargs} {pbody}")
                 compat_lines.append("#endif")
                 defined_macros.add(pname)
-    compat_lines.extend(["#endif /* !__ASSEMBLER__ */", "#endif /* __A135F_AVAILABILITY_COMPAT_H__ */", ""])
+    compat_lines.extend([
+        "/* XNU bsd/sys/cdefs.h PRIVATE branch-prediction macros stripped from public SDK */",
+        "#ifndef __probable",
+        "#define __probable(x) __builtin_expect(!!(x), 1)",
+        "#endif",
+        "#ifndef __improbable",
+        "#define __improbable(x) __builtin_expect(!!(x), 0)",
+        "#endif",
+        "#endif /* !__ASSEMBLER__ */",
+        "#endif /* __A135F_AVAILABILITY_COMPAT_H__ */",
+        "",
+    ])
     (overlay / "availability_compat.h").write_text("\n".join(compat_lines), encoding="utf-8")
     (overlay / "availability-debug.txt").write_text("\n".join(debug_lines) + "\n", encoding="utf-8")
     manifest["availability_compat_macros"] = len([l for l in compat_lines if l.startswith("#define ")]) - 1
