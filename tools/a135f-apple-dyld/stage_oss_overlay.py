@@ -273,6 +273,7 @@ def main():
         ("osfmk/arm64/asm.h", "mach/arm64/asm.h"),
         ("libsyscall/wrappers/_libkernel_init.h", "_libkernel_init.h"),
         ("libsyscall/wrappers/libproc/libproc.h", "libproc.h"),
+        ("libsyscall/wrappers/libproc/libproc_private.h", "libproc_private.h"),
         ("libsyscall/wrappers/libproc/libproc_internal.h", "libproc_internal.h"),
         ("libsyscall/wrappers/spawn/spawn_private.h", "spawn_private.h"),
         ("libkern/libkern/OSReturn.h", "libkern/OSReturn.h"),

@@ -176,6 +176,7 @@ def build_libmalloc(src_root: Path, sdk: Path, overlay: Path, work: Path, archiv
         "-DTARGET_OS_DRIVERKIT=1",
         "-DMALLOC_TARGET_DK_OSX=0",
         "-DDARWINTEST=1",
+        "-D__NANO_ZONE_H",
         "-D_FORTIFY_SOURCE=0",
         "-DNDEBUG",
         "-DOSATOMIC_USE_INLINED=1",
@@ -336,7 +337,7 @@ def build_libdispatch(src_root: Path, sdk: Path, overlay: Path, work: Path, arch
         obj = obj_dir / (label.replace("/", "_").replace(".cpp", "").replace(".c", "") + ".o")
         is_cxx = src.suffix == ".cpp"
         comp = clangxx if is_cxx else clang
-        extra = ["-std=c++11", "-fno-exceptions", "-fno-rtti"] if is_cxx else ["-std=gnu11"]
+        extra = ["-std=gnu++11", "-fno-exceptions", "-fno-rtti"] if is_cxx else ["-std=gnu11"]
         rc, err = compile_unit(comp, common + extra, src, obj)
         results[label] = {"rc": rc, "stderr": err[-2000:] if rc else ""}
         if rc == 0:
@@ -370,6 +371,7 @@ def build_libc_extra(src_root: Path, sdk: Path, overlay: Path, work: Path, archi
         "-I", str(lc_dir / "include/FreeBSD"),
         "-I", str(lc_dir / "locale"),
         "-I", str(lc_dir / "locale/FreeBSD"),
+        "-I", str(lc_dir / "stdtime/FreeBSD"),
         "-I", str(lc_dir / "stdlib/FreeBSD"),
         "-I", str(lc_dir / "stdio/FreeBSD"),
         "-I", str(lc_dir / "gen"),
