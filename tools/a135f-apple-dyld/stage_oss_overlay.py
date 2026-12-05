@@ -316,6 +316,8 @@ def main():
     # - sys/proc.h (pid_shutdown_sockets for Libsyscall/wrappers/pid_shutdown_networking.c)
     # - sys/fcntl.h (F_OFD_* / F_OPENFROM for Libsyscall/wrappers/fcntl.c & open-base.c)
     # - sys/resource.h (IOPOL_CMD_GET / IOPOL_CMD_SET for Libsyscall/wrappers/getiopolicy_np.c)
+    # - sys/commpage.h, sys/kdebug.h, sys/log_data.h, sys/snapshot.h, sys/clonefile.h
+    #   (present in public SDK with PRIVATE sections stripped; needed by mach_init.c & wrappers)
     # - mach/mach_time.h (mach_boottime_usec / mach_get_times for Libsyscall/wrappers/mach_*.c)
     # - net/if_var.h, netinet/in.h, netinet/tcp.h (PRIVATE sub-includes for Skywalk wrappers)
     for force_rel in (
@@ -325,6 +327,11 @@ def main():
         "sys/proc.h",
         "sys/fcntl.h",
         "sys/resource.h",
+        "sys/commpage.h",
+        "sys/kdebug.h",
+        "sys/log_data.h",
+        "sys/snapshot.h",
+        "sys/clonefile.h",
         "net/if_var.h",
         "netinet/in.h",
         "netinet/tcp.h",
