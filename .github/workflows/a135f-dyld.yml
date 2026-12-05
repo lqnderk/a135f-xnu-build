@@ -2,13 +2,18 @@ name: A135F Dyld Compatibility
 
 on:
   workflow_dispatch:
+    inputs:
+      full_dyld:
+        description: Attempt upstream iPhoneOS bootstrap and dyld builds
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   fixture:
-    if: ${{ github.event.repository.private == false }}
+    if: ${{ github.event.repository.private == false && !inputs.full_dyld }}
     runs-on: macos-15
     timeout-minutes: 10
     steps:
@@ -53,3 +58,51 @@ jobs:
               printf 'missing %s\n' "$header"
             fi
           done
+  full:
+    if: ${{ github.event.repository.private == false && inputs.full_dyld }}
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: apple-oss-distributions/dyld
+          ref: ce1cc2088ef390df1c48a1648075bbd51c5bbc6a
+          path: apple/dyld
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: apple-oss-distributions/xnu
+          ref: 1b191cb58250d0705d8a51287127505aa4bc0789
+          path: apple/xnu
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: apple-oss-distributions/Libc
+          ref: a61a5933206342413af76579500f313a045c1c33
+          path: apple/Libc
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: apple-oss-distributions/libpthread
+          ref: a6c70ca0e544347a0377babf748f831577ec24f9
+          path: apple/libpthread
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: apple-oss-distributions/libplatform
+          ref: c7b97b198e8329813fd9ca7fe122a82c2cffc109
+          path: apple/libplatform
+          persist-credentials: false
+      - name: Compile Apple bootstrap archives and dyld
+        shell: bash
+        run: bash tools/a135f-apple-dyld/ci_bootstrap.sh apple "$RUNNER_TEMP/a135f-full-dyld"
+      - name: Save build logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: apple-dyld-build-logs
+          path: ${{ runner.temp }}/a135f-full-dyld/logs/
+          retention-days: 7
