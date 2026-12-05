@@ -277,6 +277,7 @@ def main():
         ("libsyscall/wrappers/spawn/spawn_private.h", "spawn_private.h"),
         ("libkern/libkern/OSReturn.h", "libkern/OSReturn.h"),
         ("libkern/libkern/OSKextLib.h", "libkern/OSKextLib.h"),
+        ("libkern/libkern/OSCrossEndian.h", "libkern/OSCrossEndian.h"),
         ("iokit/IOKit/IOReturn.h", "IOKit/IOReturn.h"),
     ):
         if stage_file(xnu / rel_src, priv_hdrs / rel_dst, unifdef_bin=unifdef_bin):
@@ -382,6 +383,7 @@ def main():
         ("darwin/os_variant_private.h", "os/variant_private.h"),
         ("include/crt_externs.h", "crt_externs.h"),
         ("include/_libc_init.h", "_libc_init.h"),
+        ("include/libc.h", "libc.h"),
         ("gen/thread_stack_pcs.h", "thread_stack_pcs.h"),
     ):
         if stage_file(libc / rel_src, local_inc / rel_dst, sdk_include=sdk_include, rel_check=rel_dst):

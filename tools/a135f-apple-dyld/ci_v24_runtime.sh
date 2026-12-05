@@ -166,7 +166,7 @@ fi
 mig_pub_mach="$work/libsystem_kernel/products/Release-iphoneos/mig_hdr/include/mach"
 if [[ -d "$mig_pub_mach" ]]; then
     mkdir -p "$local_inc/mach"
-    for h in mach_voucher.h mach_eventlink.h mach_vm.h; do
+    for h in mach_voucher.h mach_eventlink.h; do
         if [[ -f "$mig_pub_mach/$h" ]]; then
             cp -f "$mig_pub_mach/$h" "$local_inc/mach/$h"
         fi

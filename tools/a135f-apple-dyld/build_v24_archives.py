@@ -171,7 +171,7 @@ def build_libmalloc(src_root: Path, sdk: Path, overlay: Path, work: Path, archiv
         "-arch", "arm64",
         "-miphoneos-version-min=16.0",
         "-isysroot", str(sdk),
-        "-O2", "-fno-lto",
+        "-O2", "-fno-lto", "-fno-stack-protector",
         "-include", str(compat),
         "-DTARGET_OS_DRIVERKIT=1",
         "-DMALLOC_TARGET_DK_OSX=0",
@@ -182,6 +182,7 @@ def build_libmalloc(src_root: Path, sdk: Path, overlay: Path, work: Path, archiv
         "-DOS_UNFAIR_LOCK_INLINE=1",
         "-I", str(lm_dir / "include"),
         "-I", str(lm_dir / "private"),
+        "-I", str(lm_dir / "resolver"),
         "-I", str(lm_dir / "src"),
         "-isystem", str(local_inc),
         "-F", str(overlay / "System/Library/Frameworks"),
@@ -224,7 +225,7 @@ def run_mig(mig_bin: str, clang: str, sdk: Path, inc_dirs: list, defs_file: Path
         "-novouchers",
     ]
     for inc in inc_dirs:
-        cmd.extend(["-I", str(inc)])
+        cmd.append(f"-I{inc}")
     cmd.extend([
         "-header", str(out_dir / header),
         "-user", str(out_dir / user_c),
@@ -350,7 +351,7 @@ def build_libc_extra(src_root: Path, sdk: Path, overlay: Path, work: Path, archi
         "-D__DARWIN_UNIX03=1",
         "-DVARIANT_CANCELABLE=0",
         "-D_FORTIFY_SOURCE=0",
-        "-I", str(lc_dir / "include"),
+        "-I", str(lc_dir / "fbsdcompat"),
         "-I", str(lc_dir / "include/FreeBSD"),
         "-I", str(lc_dir / "locale/FreeBSD"),
         "-I", str(lc_dir / "stdlib/FreeBSD"),
