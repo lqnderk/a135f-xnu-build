@@ -166,6 +166,11 @@ def main():
         ("bsd/pthread", "pthread", False),
         ("bsd/net", "net", False),
         ("bsd/netinet", "netinet", False),
+        ("bsd/nfs", "nfs", False),
+        ("bsd/skywalk", "skywalk", False),
+        ("bsd/skywalk/channel", "skywalk", False),
+        ("bsd/skywalk/nexus", "skywalk", False),
+        ("bsd/skywalk/packet", "skywalk", False),
         ("bsd/bsm", "bsm", False),
         ("bsd/machine", "machine", False),
         ("bsd/arm", "arm", False),
@@ -173,6 +178,7 @@ def main():
         ("osfmk/arm", "arm", False),
         ("osfmk/arm64", "arm64", False),
         ("osfmk/mach", "mach", True),
+        ("libsyscall/mach/mach", "mach", False),
         ("osfmk/kern", "kern", False),
         ("osfmk/vm", "vm", False),
         ("libkern/firehose", "firehose", False),
@@ -235,15 +241,23 @@ def main():
     # - mach/mach_traps.h (semaphore_*_trap prototypes for Libsyscall/mach/semaphore.c)
     # - mach/semaphore.h (SEMAPHORE_* private flags for Libsyscall)
     # - mach/{host,task,thread}_special_ports.h (align special port counts with xnu-8796.141.3 port_descriptions.c)
+    # - sys/proc.h (pid_shutdown_sockets for Libsyscall/wrappers/pid_shutdown_networking.c)
+    # - sys/fcntl.h (F_OFD_* / F_OPENFROM for Libsyscall/wrappers/fcntl.c & open-base.c)
+    # - sys/resource.h (IOPOL_CMD_GET / IOPOL_CMD_SET for Libsyscall/wrappers/getiopolicy_np.c)
+    # - mach/mach_time.h (mach_boottime_usec / mach_get_times for Libsyscall/wrappers/mach_*.c)
     for force_rel in (
         "sys/attr.h",
         "sys/dirent.h",
         "sys/event.h",
+        "sys/proc.h",
+        "sys/fcntl.h",
+        "sys/resource.h",
         "mach/thread_switch.h",
         "mach/thread_policy.h",
         "mach/message.h",
         "mach/mach_traps.h",
         "mach/semaphore.h",
+        "mach/mach_time.h",
         "mach/host_special_ports.h",
         "mach/task_special_ports.h",
         "mach/thread_special_ports.h",
