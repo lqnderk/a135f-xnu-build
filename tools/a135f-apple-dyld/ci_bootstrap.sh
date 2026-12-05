@@ -90,6 +90,43 @@ if needle in txt and 'IPHONEOS_DEPLOYMENT_TARGET=10.0' not in txt:
 PY
 fi
 
+# Xcode 16.4 / Clang 17 promotes -Wincompatible-function-pointer-types to an
+# error; libpthread-514.100.2 (Xcode 14 era) passes void(pthread_globals_t) to
+# os_alloc_once(os_function_t) in src/inline_internal.h:256. Append the flag to
+# DISABLED_WARNING_CFLAGS in the disposable CI checkout.
+pthread_cfg="$source_root/libpthread/xcodescripts/pthread.xcconfig"
+if [[ -f "$pthread_cfg" ]]; then
+    python3 - "$pthread_cfg" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+txt = p.read_text(encoding="utf-8")
+needle = "DISABLED_WARNING_CFLAGS ="
+if needle in txt and "-Wno-incompatible-function-pointer-types" not in txt:
+    p.write_text(
+        txt.replace(needle, needle + " -Wno-incompatible-function-pointer-types", 1),
+        encoding="utf-8",
+    )
+PY
+fi
+
+# In Libc/gen/FreeBSD/arc4random.c, VARIANT_STATIC (libc_dyld) explicitly
+# avoids both corecrypto/ccrng.h and os_crash() (lines 56, 139, 148 use abort()),
+# but line 47 omitted '&& !defined(VARIANT_STATIC)' before defining
+# OS_CRASH_ENABLE_EXPERIMENTAL_LIBTRACE, unnecessarily pulling closed-source
+# libtrace <os/log_private.h>. Guard line 47 in the disposable CI checkout.
+arc4_src="$source_root/Libc/gen/FreeBSD/arc4random.c"
+if [[ -f "$arc4_src" ]]; then
+    python3 - "$arc4_src" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+txt = p.read_text(encoding="utf-8")
+needle = "#if !TARGET_OS_DRIVERKIT\n#define OS_CRASH_ENABLE_EXPERIMENTAL_LIBTRACE 1"
+repl = "#if !TARGET_OS_DRIVERKIT && !defined(VARIANT_STATIC)\n#define OS_CRASH_ENABLE_EXPERIMENTAL_LIBTRACE 1"
+if needle in txt:
+    p.write_text(txt.replace(needle, repl, 1), encoding="utf-8")
+PY
+fi
+
 record_archive() {
     local name="$1" archive="$2" destination="$3"
     if [[ ! -f "$archive" ]] || [[ "$(xcrun lipo -archs "$archive")" != arm64 ]]; then
@@ -155,11 +192,16 @@ if [[ -d "$mig_local_mach" ]]; then
 fi
 
 # 2. libpthread dyld (libpthread_dyld.a)
-# Include libpthread/include/pthread so #include "pthread_spis.h" resolves to
-# libpthread's matching header instead of iOS 18.5 SDK's newer pthread_spis.h.
+# Stage only pthread_spis.h in an isolated include dir so #include "pthread_spis.h"
+# resolves to libpthread-514.100.2's header without letting include/pthread/spawn.h
+# shadow public SDK <spawn.h>.
+mkdir -p "$overlay/libpthread_spis"
+if [[ -f "$source_root/libpthread/include/pthread/pthread_spis.h" ]]; then
+    cp -f "$source_root/libpthread/include/pthread/pthread_spis.h" "$overlay/libpthread_spis/pthread_spis.h"
+fi
 build_archive libpthread libpthread/libpthread.xcodeproj 'libpthread dyld' \
     libpthread_dyld.a libpthread_dyld.a 514.100.2 \
-    "HEADER_SEARCH_PATHS=\$(inherited) \"$source_root/libpthread/include/pthread\"" || failed=1
+    "HEADER_SEARCH_PATHS=\$(inherited) \"$overlay/libpthread_spis\"" || failed=1
 
 # 3. Libc libc_dyld (libc_dyld.a -> libc.a)
 # Keep SDK usr/include first for sys/cdefs.h feature macros and header patching.

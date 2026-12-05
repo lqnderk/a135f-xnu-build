@@ -18,6 +18,13 @@ EXCLUDED_SUBTREES = (
     "EXTERNAL_HEADERS/corecrypto",
 )
 
+# XNU kernel-only headers that share a relative path with closed-source
+# userspace headers (e.g. libtrace's <os/log_private.h>) and must never
+# masquerade as userspace SPI headers.
+KERNEL_ONLY_HEADERS = (
+    "libkern/os/log_private.h",
+)
+
 
 def install_header(src, dst, unifdef_bin=None):
     dst.parent.mkdir(parents=True, exist_ok=True)
@@ -49,6 +56,8 @@ def stage_tree(src_dir, dst_dir, sdk_include=None, unifdef_bin=None, skip_existi
         rel = src.relative_to(src_dir)
         rel_posix = rel.as_posix()
         if any(excl in src.as_posix() for excl in EXCLUDED_SUBTREES):
+            continue
+        if any(kern in src.as_posix() for kern in KERNEL_ONLY_HEADERS):
             continue
         if skip_existing_in_sdk and sdk_include is not None:
             if (sdk_include / rel).exists():
@@ -215,12 +224,14 @@ def main():
     ))
     # Explicitly expose XNU's unifdef-cleaned PRIVATE extensions whose PRIVATE
     # sections are stripped out of public iPhoneOS SDK headers:
+    # - sys/attr.h (FSOPT_UTIMES_NULL for Libsyscall/wrappers/utimensat.c)
     # - sys/dirent.h (getdirentries64_flags_t for Libc)
     # - sys/event.h (struct kevent_qos_s for sys/proc_info.h / Libsyscall / dyld)
     # - mach/thread_switch.h (SWITCH_OPTION_OSLOCK_DEPRESS for libplatform)
     # - mach/thread_policy.h (thread_qos_t / THREAD_QOS_* for libpthread)
     # - mach/message.h (mach_msg2 / MACH64_SEND_KOBJECT_CALL for Libsyscall)
     for force_rel in (
+        "sys/attr.h",
         "sys/dirent.h",
         "sys/event.h",
         "mach/thread_switch.h",
