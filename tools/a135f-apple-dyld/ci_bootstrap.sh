@@ -1,69 +1,164 @@
 #!/bin/bash
-# Try the official static products against the active public iPhoneOS SDK.
+# Build official Apple open-source ARM64 iPhoneOS bootstrap archives and audit
+# upstream dyld-1066.8 + libdyld.dylib against the active public iPhoneOS SDK.
 set -euo pipefail
 
 source_root="$1"
 work="$2"
 tools_dir="$(cd "$(dirname "$0")" && pwd)"
-mkdir -p "$work/logs"
+mkdir -p "$work/logs" "$work/archives"
 work="$(cd "$work" && pwd)"
 source_root="$(cd "$source_root" && pwd)"
 logs="$work/logs"
 
 sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
 overlay="$work/overlay"
+
 xcodebuild -version | tee "$logs/xcode-version.txt"
+ls -1d /Applications/Xcode*.app >"$logs/installed-xcodes.txt" 2>&1 || true
+ls -la "$sdk/usr/lib/system" >"$logs/sdk-usr-lib-system.txt" 2>&1 || true
+if [[ -f "$sdk/usr/include/Availability.h" ]]; then
+    nl -ba "$sdk/usr/include/Availability.h" | sed -n '495,530p' >"$logs/sdk-availability-snippet.txt" || true
+fi
 
-# Stage individual open SPI headers alongside the active SDK.
-for header in _simple.h os/lock_private.h; do
-    destination="$overlay/usr/local/include/$header"
-    mkdir -p "$(dirname "$destination")"
-    install -m 644 "$source_root/libplatform/private/$header" "$destination"
+# Stage the complete official Apple OSS overlay (no fake closed-source stubs,
+# no evaluation-only corecrypto headers).
+python3 "$tools_dir/stage_oss_overlay.py" "$source_root" "$sdk" "$overlay" \
+    >"$logs/overlay-stage.log" 2>&1
+cp "$overlay/overlay-manifest.json" "$logs/overlay-manifest.json"
+
+bsd_xcconfig="$overlay/CoreOSMakefiles/Xcode/BSD.xcconfig"
+if [[ ! -f "$bsd_xcconfig" ]]; then
+    echo "Missing official CoreOSMakefiles BSD.xcconfig" >&2
+    exit 1
+fi
+
+# Redirect only the CoreOSMakefiles BSD.xcconfig include in the disposable CI
+# checkouts to the pinned official Apple CoreOSMakefiles-79 copy.
+for cfg in \
+    "$source_root/xnu/libsyscall/Libsyscall.xcconfig" \
+    "$source_root/libpthread/xcodescripts/pthread.xcconfig" \
+    "$source_root/Libc/xcodescripts/libc.xcconfig"; do
+    if [[ -f "$cfg" ]]; then
+        python3 - "$cfg" "$bsd_xcconfig" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+bsd = sys.argv[2]
+txt = p.read_text(encoding="utf-8")
+needle = "<DEVELOPER_DIR>/Makefiles/CoreOS/Xcode/BSD.xcconfig"
+if needle in txt:
+    p.write_text(txt.replace(needle, bsd), encoding="utf-8")
+PY
+    fi
 done
-install -m 644 "$source_root/xnu/libsyscall/wrappers/libproc/libproc_internal.h" \
-    "$overlay/usr/local/include/libproc_internal.h"
 
-mkdir -p "$overlay/usr/local/lib/dyld"
+priv_hdrs="$overlay/System/Library/Frameworks/System.framework/Versions/B/PrivateHeaders"
+local_inc="$overlay/usr/local/include"
+fw_root="$overlay/System/Library/Frameworks"
+
+record_archive() {
+    local name="$1" archive="$2" destination="$3"
+    if [[ ! -f "$archive" ]] || [[ "$(xcrun lipo -archs "$archive")" != arm64 ]]; then
+        printf '%s: expected an arm64 static archive at %s\n' "$name" "$archive"
+        return 1
+    fi
+    xcrun ar -t "$archive" >"$logs/$name.members"
+    xcrun nm -gUj "$archive" >"$logs/$name.symbols" 2>/dev/null || true
+    install -m 644 "$archive" "$overlay/usr/local/lib/dyld/$destination"
+    install -m 644 "$archive" "$work/archives/$destination"
+    shasum -a 256 "$overlay/usr/local/lib/dyld/$destination" >>"$logs/archives.sha256"
+    printf '%s: built arm64 archive %s (%s members, %s exported symbols)\n' \
+        "$name" "$destination" "$(wc -l <"$logs/$name.members" | tr -d ' ')" \
+        "$(wc -l <"$logs/$name.symbols" | tr -d ' ')" | tee -a "$logs/bootstrap-summary.txt"
+}
 
 build_archive() {
     local name="$1" project="$2" target="$3" product="$4" destination="$5" version="$6"
+    shift 6
     local output="$work/$name"
     local log="$logs/$name.log"
     local archive=""
     local count=0
     if ! xcodebuild -project "$source_root/$project" -target "$target" -configuration Release \
         -sdk iphoneos ARCHS=arm64 ONLY_ACTIVE_ARCH=NO IPHONEOS_DEPLOYMENT_TARGET=16.0 \
-        "SYSTEM_HEADER_SEARCH_PATHS=\$(inherited) \"$overlay/usr/local/include\"" \
+        CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= \
+        GCC_TREAT_WARNINGS_AS_ERRORS=NO \
+        "SYSTEM_HEADER_SEARCH_PATHS=\$(inherited) \"$local_inc\" \"$priv_hdrs\"" \
+        "SYSTEM_FRAMEWORK_SEARCH_PATHS=\$(inherited) \"$fw_root\"" \
         "RC_ProjectSourceVersion=$version" "SYMROOT=$output/products" "OBJROOT=$output/objects" \
-        build >"$log" 2>&1; then
-        printf '%s: Apple target build failed, see %s\n' "$name" "$(basename "$log")"
+        "$@" build >"$log" 2>&1; then
+        printf '%s: Apple target build failed, see %s\n' "$name" "$(basename "$log")" \
+            | tee -a "$logs/bootstrap-summary.txt"
         return 1
     fi
     while IFS= read -r match; do
         archive="$match"
         count=$((count + 1))
     done < <(find "$output/products" -name "$product" -type f -print)
-    if [[ "$count" != 1 ]] || [[ "$(xcrun lipo -archs "$archive")" != arm64 ]] ||
-        ! xcrun ar -t "$archive" >"$logs/$name.members"; then
-        printf '%s: expected exactly one arm64 archive\n' "$name"
+    if [[ "$count" != 1 ]]; then
+        printf '%s: expected exactly one %s, found %d\n' "$name" "$product" "$count" \
+            | tee -a "$logs/bootstrap-summary.txt"
         return 1
     fi
-    if ! install -m 644 "$archive" "$overlay/usr/local/lib/dyld/$destination"; then
-        return 1
-    fi
-    shasum -a 256 "$overlay/usr/local/lib/dyld/$destination" >>"$logs/archives.sha256"
+    record_archive "$name" "$archive" "$destination"
 }
 
 failed=0
-build_archive libsystem_kernel xnu/libsyscall/Libsyscall.xcodeproj Libsyscall_static \
-    libsystem_kernel.a libsystem_kernel.a 8796.141.3 || failed=1
+
+# 1. Libsyscall_static (libsystem_kernel.a)
+if ! build_archive libsystem_kernel xnu/libsyscall/Libsyscall.xcodeproj Libsyscall_static \
+    libsystem_kernel.a libsystem_kernel.a 8796.141.3 \
+    "OTHER_MIGFLAGS=-novouchers -I\"$priv_hdrs\" -I\"$local_inc\" -I\"$sdk/usr/include\" -DKOBJECT_SERVER"; then
+    # If Xcode 16 rejected -arch armv7 inside mach_install_mig.sh, record that
+    # exact failure and retry once with MACHINE_ARCH=arm64 in the disposable script.
+    if grep -q "armv7" "$logs/libsystem_kernel.log"; then
+        cp "$logs/libsystem_kernel.log" "$logs/libsystem_kernel.armv7-attempt.log"
+        sed -i '' 's/MACHINE_ARCH=armv7/MACHINE_ARCH=arm64/' \
+            "$source_root/xnu/libsyscall/xcodescripts/mach_install_mig.sh"
+        rm -rf "$work/libsystem_kernel"
+        build_archive libsystem_kernel xnu/libsyscall/Libsyscall.xcodeproj Libsyscall_static \
+            libsystem_kernel.a libsystem_kernel.a 8796.141.3 \
+            "OTHER_MIGFLAGS=-novouchers -I\"$priv_hdrs\" -I\"$local_inc\" -I\"$sdk/usr/include\" -DKOBJECT_SERVER" \
+            || failed=1
+    else
+        failed=1
+    fi
+fi
+
+# 2. libpthread dyld (libpthread_dyld.a)
 build_archive libpthread libpthread/libpthread.xcodeproj 'libpthread dyld' \
     libpthread_dyld.a libpthread_dyld.a 514.100.2 || failed=1
-build_archive libc Libc/Libc.xcodeproj libc_dyld libc_dyld.a libc.a 1534.100.14 || failed=1
 
+# 3. Libc libc_dyld (libc_dyld.a -> libc.a)
+build_archive libc Libc/Libc.xcodeproj libc_dyld libc_dyld.a libc.a 1534.100.14 \
+    "SDK_SYSTEM_FRAMEWORK_HEADERS=$priv_hdrs" \
+    "SYSTEM_FRAMEWORK_HEADERS=$priv_hdrs" || failed=1
+
+# 4. libplatform dyld static archive (libplatform_dyld.a)
+if python3 "$tools_dir/build_libplatform_dyld.py" \
+    "$source_root/libplatform" "$sdk" "$overlay" \
+    "$work/libplatform/libplatform_dyld.a" --work "$work/libplatform" \
+    >"$logs/libplatform.log" 2>&1; then
+    record_archive libplatform "$work/libplatform/libplatform_dyld.a" libplatform_dyld.a || failed=1
+else
+    printf 'libplatform: partial or failed build, see libplatform.log\n' | tee -a "$logs/bootstrap-summary.txt"
+    if [[ -f "$work/libplatform/libplatform_dyld.a" ]]; then
+        record_archive libplatform "$work/libplatform/libplatform_dyld.a" libplatform_dyld.a || true
+    fi
+    failed=1
+fi
+cp "$work/libplatform/libplatform-summary.json" "$logs/libplatform-summary.json" 2>/dev/null || true
+
+# 5. Attempt stock Xcode dyld + libdyld.dylib build with overlay + built archives
 if python3 "$tools_dir/build_full.py" "$source_root/dyld" "$sdk" \
     --build "$work/full" --overlay "$overlay" --diagnose >"$logs/full-preflight.log" 2>&1; then
     cp "$work/full/products.json" "$logs/products.json"
+    for prod in dyld libdyld.dylib; do
+        found="$(find "$work/full/products" -name "$prod" -type f -print -quit || true)"
+        if [[ -n "$found" ]]; then
+            install -m 755 "$found" "$work/archives/$prod"
+        fi
+    done
 else
     failed=1
 fi
@@ -73,43 +168,19 @@ for log in "$work"/full/*.build.log; do
     cp "$log" "$logs/"
 done
 
-# Test real translation units even if Xcode rejects project configuration or
-# provisioning early. These objects are diagnostic and never linked or uploaded.
-if [[ "$failed" != 0 ]]; then
-    clang="$(xcrun --sdk iphoneos --find clang)"
-    mkdir -p "$work/clang-objects"
-    compiler_flags=(
-        --target=arm64-apple-ios16.0 -mcpu=cortex-a55 -isysroot "$sdk" -fblocks
-        -I "$overlay/usr/local/include" -I "$source_root/Libc/darwin"
-        -I "$source_root/dyld/include" -I "$source_root/dyld/dyld"
-        -I "$source_root/dyld/common" -I "$source_root/dyld/libdyld"
-    )
-    compile_unit() {
-        local name="$1" source="$2"
-        shift 2
-        if "$clang" "${compiler_flags[@]}" "$@" -c "$source_root/$source" \
-            -o "$work/clang-objects/$name.o" >"$logs/clang-$name.log" 2>&1; then
-            printf '%s: compiled original source to an object\n' "$name" |
-                tee -a "$logs/clang-results.txt"
-        else
-            printf '%s: Apple Clang rejected the source\n' "$name" |
-                tee -a "$logs/clang-results.txt"
-        fi
-    }
-    compile_unit dyld-main dyld/dyld/dyldMain.cpp -std=c++20 -DBUILDING_DYLD=1
-    compile_unit dyld-loader dyld/dyld/Loader.cpp -std=c++20 -DBUILDING_DYLD=1
-    compile_unit dyld-glue dyld/dyld/glue.c -std=gnu2x -DBUILDING_DYLD=1
-    compile_unit libdyld-glue dyld/libdyld/libdyldGlue.cpp -std=c++20 -DBUILDING_LIBDYLD=1
-    compile_unit libc-subsystem Libc/darwin/subsystem.c -std=gnu11
-    compile_unit libsyscall-mach-init xnu/libsyscall/mach/mach_init.c -std=gnu11
-    compile_unit libpthread libpthread/src/pthread.c -std=gnu11 -DVARIANT_DYLD=1 \
-        -I "$source_root/libpthread/private"
-    compile_unit libplatform libplatform/src/init.c -std=gnu11 \
-        -I "$source_root/libplatform/include" -I "$source_root/libplatform/internal"
-fi
+# 6. Full 36-unit dyld + 18-unit libdyld Apple Clang audit + cross-archive symbol ledger
+python3 "$tools_dir/audit_dyld_units.py" \
+    "$source_root/dyld" "$sdk" "$overlay" "$work/audit" \
+    >"$logs/dyld-audit.log" 2>&1 || true
+for f in dyld-audit.json audit-summary.txt dyld-unresolved-symbols.txt dyld-resolved-symbols.txt; do
+    if [[ -f "$work/audit/$f" ]]; then
+        cp "$work/audit/$f" "$logs/$f"
+    fi
+done
 
 for log in "$logs"/*.log; do
-    printf '\n%s\n' "$(basename "$log")"
-    grep -m 12 -Ei 'fatal error:|error:|failed|undefined symbol' "$log" || true
+    printf '\n=== %s ===\n' "$(basename "$log")"
+    grep -m 15 -Ei 'fatal error:|error:|failed|undefined symbol' "$log" || true
 done
+
 exit "$failed"

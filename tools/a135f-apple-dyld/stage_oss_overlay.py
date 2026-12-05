@@ -1,0 +1,310 @@
+"""Stage an official Apple Open Source SDK overlay for iPhoneOS ARM64 builds.
+
+Uses only pinned official apple-oss-distributions checkouts. Explicitly excludes
+non-redistributable evaluation-only headers (such as corecrypto) and does not
+fabricate stubs for closed-source Apple components.
+"""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+
+EXCLUDED_SUBTREES = (
+    "EXTERNAL_HEADERS/corecrypto",
+)
+
+
+def install_header(src, dst, unifdef_bin=None):
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if unifdef_bin and src.suffix == ".h":
+        # Match XNU installhdrs header sanitation: remove kernel-only guards,
+        # keep PRIVATE definitions. unifdef returns 0 (unchanged) or 1 (edited).
+        proc = subprocess.run(
+            [unifdef_bin, "-UKERNEL", "-UKERNEL_PRIVATE", "-UXNU_KERNEL_PRIVATE",
+             "-DPRIVATE", str(src)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        if proc.returncode in (0, 1):
+            dst.write_bytes(proc.stdout)
+            return True
+    shutil.copyfile(src, dst)
+    return True
+
+
+def stage_tree(src_dir, dst_dir, sdk_include=None, unifdef_bin=None, skip_existing_in_sdk=False,
+               recursive=True):
+    staged = []
+    if not src_dir.is_dir():
+        return staged
+    iterator = src_dir.rglob("*.h") if recursive else src_dir.glob("*.h")
+    for src in sorted(iterator):
+        if not src.is_file():
+            continue
+        rel = src.relative_to(src_dir)
+        rel_posix = rel.as_posix()
+        if any(excl in src.as_posix() for excl in EXCLUDED_SUBTREES):
+            continue
+        if skip_existing_in_sdk and sdk_include is not None:
+            if (sdk_include / rel).exists():
+                continue
+        dst = dst_dir / rel
+        install_header(src, dst, unifdef_bin=unifdef_bin)
+        staged.append(rel_posix)
+    return staged
+
+
+def stage_file(src, dst, sdk_include=None, rel_check=None, unifdef_bin=None):
+    if not src.is_file():
+        return False
+    if sdk_include is not None and rel_check is not None and (sdk_include / rel_check).exists():
+        return False
+    install_header(src, dst, unifdef_bin=unifdef_bin)
+    return True
+
+
+def redirect_bsd_xcconfig(src_file, dst_bsd_xcconfig):
+    text = src_file.read_text(encoding="utf-8")
+    needle = '<DEVELOPER_DIR>/Makefiles/CoreOS/Xcode/BSD.xcconfig'
+    if needle not in text:
+        return False
+    updated = text.replace(needle, str(dst_bsd_xcconfig))
+    src_file.write_text(updated, encoding="utf-8")
+    return True
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("source_root", type=lambda s: Path(s).resolve())
+    parser.add_argument("sdk_root", type=lambda s: Path(s).resolve())
+    parser.add_argument("overlay_root", type=lambda s: Path(s).resolve())
+    args = parser.parse_args()
+
+    src = args.source_root
+    sdk = args.sdk_root
+    overlay = args.overlay_root
+    sdk_include = sdk / "usr/include"
+    unifdef_bin = shutil.which("unifdef") if sys.platform == "darwin" else None
+
+    priv_hdrs = overlay / "System/Library/Frameworks/System.framework/Versions/B/PrivateHeaders"
+    local_inc = overlay / "usr/local/include"
+    dyld_lib = overlay / "usr/local/lib/dyld"
+    coreos_dst = overlay / "CoreOSMakefiles/Xcode/BSD.xcconfig"
+
+    for directory in (priv_hdrs, local_inc, dyld_lib, coreos_dst.parent):
+        directory.mkdir(parents=True, exist_ok=True)
+
+    # Create standard System.framework symlinks and <System/...> compatibility link.
+    fw_root = overlay / "System/Library/Frameworks/System.framework"
+    fw_priv_link = fw_root / "PrivateHeaders"
+    if not fw_priv_link.exists() and not fw_priv_link.is_symlink():
+        try:
+            os.symlink("Versions/B/PrivateHeaders", fw_priv_link)
+        except OSError:
+            pass
+    system_inc_link = local_inc / "System"
+    if not system_inc_link.exists() and not system_inc_link.is_symlink():
+        try:
+            os.symlink("../../System/Library/Frameworks/System.framework/Versions/B/PrivateHeaders",
+                       system_inc_link)
+        except OSError:
+            pass
+
+    manifest = {
+        "sdk_root": str(sdk),
+        "unifdef": unifdef_bin,
+        "excluded_non_redistributable": list(EXCLUDED_SUBTREES),
+        "bsd_xcconfig": None,
+        "availability_generated": [],
+        "counts": {},
+        "key_headers": {},
+    }
+
+    # 1. Official Apple CoreOSMakefiles BSD.xcconfig
+    bsd_src = src / "CoreOSMakefiles/Xcode/BSD.xcconfig"
+    if bsd_src.is_file():
+        shutil.copyfile(bsd_src, coreos_dst)
+        manifest["bsd_xcconfig"] = str(coreos_dst)
+
+    # 2. Official Apple AvailabilityVersions -> dyld/VersionMap.h and dyld/for_dyld_priv.inc
+    avail_dir = src / "AvailabilityVersions"
+    ruby_bin = shutil.which("ruby")
+    if avail_dir.is_dir() and ruby_bin:
+        dyld_inc = local_inc / "dyld"
+        dyld_inc.mkdir(parents=True, exist_ok=True)
+        for script_name, out_name in (
+            ("build_version_map.rb", "VersionMap.h"),
+            ("print_dyld_os_versions.rb", "for_dyld_priv.inc"),
+        ):
+            script = avail_dir / script_name
+            avail_pl = avail_dir / "availability.pl"
+            if script.is_file() and avail_pl.is_file():
+                out_path = dyld_inc / out_name
+                generated = subprocess.check_output([ruby_bin, str(script), str(avail_pl)])
+                out_path.write_bytes(generated)
+                manifest["availability_generated"].append(f"dyld/{out_name}")
+
+    # 3. XNU private headers -> System.framework/Versions/B/PrivateHeaders
+    xnu = src / "xnu"
+    xnu_priv_count = 0
+    xnu_mappings = (
+        ("bsd/sys", "sys", True),
+        ("bsd/net", "net", False),
+        ("bsd/netinet", "netinet", False),
+        ("bsd/bsm", "bsm", False),
+        ("osfmk/machine", "machine", False),
+        ("osfmk/arm", "arm", False),
+        ("osfmk/arm64", "arm64", False),
+        ("osfmk/mach", "mach", True),
+        ("osfmk/kern", "kern", False),
+        ("osfmk/vm", "vm", False),
+        ("libkern/os", "os", True),
+        ("libsyscall/os", "os", True),
+        ("EXTERNAL_HEADERS/architecture", "architecture", True),
+        ("EXTERNAL_HEADERS/sys", "sys", True),
+    )
+    for rel_src, rel_dst, recursive in xnu_mappings:
+        staged = stage_tree(
+            xnu / rel_src,
+            priv_hdrs / rel_dst,
+            unifdef_bin=unifdef_bin,
+            recursive=recursive,
+        )
+        xnu_priv_count += len(staged)
+
+    for rel_src, rel_dst in (
+        ("libsyscall/wrappers/_libkernel_init.h", "_libkernel_init.h"),
+        ("libsyscall/wrappers/libproc/libproc.h", "libproc.h"),
+        ("libsyscall/wrappers/libproc/libproc_internal.h", "libproc_internal.h"),
+        ("libsyscall/wrappers/spawn/spawn_private.h", "spawn_private.h"),
+    ):
+        if stage_file(xnu / rel_src, priv_hdrs / rel_dst, unifdef_bin=unifdef_bin):
+            xnu_priv_count += 1
+
+    # Also copy non-colliding XNU private headers into usr/local/include so both
+    # <System/...> and direct <machine/cpu_capabilities.h> / <os/base_private.h> work
+    # without shadowing public SDK headers in usr/include.
+    xnu_local_count = len(stage_tree(
+        priv_hdrs,
+        local_inc,
+        sdk_include=sdk_include,
+        skip_existing_in_sdk=True,
+        recursive=True,
+    ))
+    manifest["counts"]["xnu_private_headers"] = xnu_priv_count
+    manifest["counts"]["xnu_local_non_colliding"] = xnu_local_count
+
+    # 4. libplatform private headers
+    lp_count = len(stage_tree(
+        src / "libplatform/private",
+        local_inc,
+        sdk_include=sdk_include,
+        skip_existing_in_sdk=True,
+        recursive=True,
+    ))
+    manifest["counts"]["libplatform_private"] = lp_count
+
+    # 5. Libsystem alloc_once_private.h
+    if stage_file(src / "Libsystem/alloc_once_private.h", local_inc / "os/alloc_once_private.h"):
+        manifest["counts"]["libsystem_private"] = 1
+
+    # 6. Libc private headers (including System/atexit.h, libc_private.h, subsystem.h)
+    libc = src / "Libc"
+    libc_count = 0
+    if stage_file(libc / "stdlib/FreeBSD/atexit.h", priv_hdrs / "atexit.h"):
+        libc_count += 1
+    for rel_src, rel_dst in (
+        ("darwin/libc_private.h", "libc_private.h"),
+        ("darwin/subsystem.h", "subsystem.h"),
+        ("darwin/os_variant_private.h", "os/variant_private.h"),
+        ("include/crt_externs.h", "crt_externs.h"),
+        ("include/_libc_init.h", "_libc_init.h"),
+    ):
+        if stage_file(libc / rel_src, local_inc / rel_dst, sdk_include=sdk_include, rel_check=rel_dst):
+            libc_count += 1
+    # Also stage Libc private/os headers if present
+    libc_count += len(stage_tree(
+        libc / "darwin",
+        local_inc,
+        sdk_include=sdk_include,
+        skip_existing_in_sdk=True,
+        recursive=False,
+    ))
+    manifest["counts"]["libc_private"] = libc_count
+
+    # 7. libpthread private headers
+    lpt = src / "libpthread"
+    lpt_count = 0
+    lpt_count += len(stage_tree(lpt / "private/pthread", local_inc / "pthread",
+                                sdk_include=sdk_include / "pthread", skip_existing_in_sdk=True))
+    lpt_count += len(stage_tree(lpt / "private", local_inc,
+                                sdk_include=sdk_include, skip_existing_in_sdk=True, recursive=False))
+    lpt_count += len(stage_tree(lpt / "include/pthread", local_inc / "pthread",
+                                sdk_include=sdk_include / "pthread", skip_existing_in_sdk=True))
+    manifest["counts"]["libpthread_private"] = lpt_count
+
+    # 8. libmalloc and libclosure private headers
+    lm_count = len(stage_tree(src / "libmalloc/private", local_inc / "malloc",
+                              sdk_include=sdk_include / "malloc", skip_existing_in_sdk=True))
+    lm_count += len(stage_tree(src / "libmalloc/private", local_inc,
+                               sdk_include=sdk_include, skip_existing_in_sdk=True, recursive=False))
+    manifest["counts"]["libmalloc_private"] = lm_count
+
+    lc_count = 0
+    if stage_file(src / "libclosure/Block_private.h", local_inc / "Block_private.h",
+                  sdk_include=sdk_include, rel_check="Block_private.h"):
+        lc_count += 1
+    manifest["counts"]["libclosure_private"] = lc_count
+
+    # 9. dyld private header dlfcn_private.h
+    if stage_file(src / "dyld/include/dlfcn_private.h", local_inc / "dlfcn_private.h",
+                  sdk_include=sdk_include, rel_check="dlfcn_private.h"):
+        manifest["counts"]["dyld_private"] = 1
+
+    # Record verification status of key SPI headers
+    key_checks = (
+        "_simple.h",
+        "os/lock_private.h",
+        "os/base_private.h",
+        "os/atomic_private.h",
+        "os/alloc_once_private.h",
+        "os/tsd.h",
+        "platform/string.h",
+        "libproc.h",
+        "libproc_internal.h",
+        "libc_private.h",
+        "subsystem.h",
+        "machine/cpu_capabilities.h",
+        "sys/kdebug_private.h",
+        "kern/kcdata.h",
+        "pthread/tsd_private.h",
+        "dlfcn_private.h",
+        "dyld/VersionMap.h",
+        "dyld/for_dyld_priv.inc",
+        "System/sys/codesign.h",
+        "System/sys/csr.h",
+        "System/sys/reason.h",
+        "System/machine/cpu_capabilities.h",
+        "System/mach/dyld_pager.h",
+        "System/atexit.h",
+    )
+    for rel in key_checks:
+        if rel.startswith("System/"):
+            p = priv_hdrs / rel[len("System/"):]
+        else:
+            p = local_inc / rel
+        manifest["key_headers"][rel] = p.is_file()
+
+    (overlay / "overlay-manifest.json").write_text(
+        json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
+    )
+    print(json.dumps(manifest, indent=2))
+
+
+if __name__ == "__main__":
+    main()

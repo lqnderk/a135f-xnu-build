@@ -61,7 +61,7 @@ jobs:
   full:
     if: ${{ github.event.repository.private == false && inputs.full_dyld }}
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -96,6 +96,36 @@ jobs:
           ref: c7b97b198e8329813fd9ca7fe122a82c2cffc109
           path: apple/libplatform
           persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: apple-oss-distributions/Libsystem
+          ref: d62d97fb29402b70e3348af7f67771e60c5da477
+          path: apple/Libsystem
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: apple-oss-distributions/CoreOSMakefiles
+          ref: dd036d45463d8da87347347c01337b385f12c61c
+          path: apple/CoreOSMakefiles
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: apple-oss-distributions/AvailabilityVersions
+          ref: f3b52ca75ee842a8ac593bd7b03f9f4768c15755
+          path: apple/AvailabilityVersions
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: apple-oss-distributions/libmalloc
+          ref: d876784c79e2869ff1cce519f46905c49117f9a6
+          path: apple/libmalloc
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: apple-oss-distributions/libclosure
+          ref: 90bc3d1947a7f8e52bfeffba9ac983a4169923be
+          path: apple/libclosure
+          persist-credentials: false
       - name: Compile Apple bootstrap archives and dyld
         shell: bash
         run: bash tools/a135f-apple-dyld/ci_bootstrap.sh apple "$RUNNER_TEMP/a135f-full-dyld"
@@ -105,4 +135,12 @@ jobs:
         with:
           name: apple-dyld-build-logs
           path: ${{ runner.temp }}/a135f-full-dyld/logs/
+          retention-days: 7
+      - name: Save built open-source bootstrap archives
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: apple-oss-bootstrap-archives
+          path: ${{ runner.temp }}/a135f-full-dyld/archives/
+          if-no-files-found: ignore
           retention-days: 7

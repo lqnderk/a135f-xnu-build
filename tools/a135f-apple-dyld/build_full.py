@@ -34,6 +34,7 @@ BOOTSTRAP_PROVIDERS = (
     ("libc.a", "libc_dyld.a"),
     ("libsystem_kernel.a",),
     ("libpthread_dyld.a",),
+    ("libplatform_dyld.a",),
 )
 SPI_HEADERS = (
     "_simple.h", "os/lock_private.h", "CrashReporterClient.h", "libproc_internal.h",
@@ -159,11 +160,14 @@ def build(apple, sdk, output, diagnose=False, overlay=None):
         recipe.write_text(original.replace(selector, '"${DYLD_BOOTSTRAP_ARCHIVE_DIR}"/*.a'), encoding="utf-8")
         extra_settings = [
             f"DYLD_BOOTSTRAP_ARCHIVE_DIR={overlay / 'usr/local/lib/dyld'}",
-            f'SYSTEM_HEADER_SEARCH_PATHS=$(inherited) "{overlay / "usr/local/include"}"',
+            f'SYSTEM_HEADER_SEARCH_PATHS=$(inherited) "{overlay / "usr/local/include"}" "{overlay / "System/Library/Frameworks/System.framework/Versions/B/PrivateHeaders"}"',
+            f'SYSTEM_FRAMEWORK_SEARCH_PATHS=$(inherited) "{overlay / "System/Library/Frameworks"}"',
         ]
     settings = [
         "xcodebuild", "-project", apple / "dyld.xcodeproj", "-sdk", sdk_selector, "-configuration", "Release",
         "ARCHS=arm64", "ONLY_ACTIVE_ARCH=NO", "IPHONEOS_DEPLOYMENT_TARGET=16.0",
+        "CODE_SIGNING_ALLOWED=NO", "CODE_SIGNING_REQUIRED=NO", "CODE_SIGN_IDENTITY=",
+        "SUPPORTS_TEXT_BASED_API=NO", "GENERATE_TEXT_BASED_STUBS=NO",
         f"RC_ProjectSourceVersion={VERSION}", f"SYMROOT={output / 'products'}",
         f"OBJROOT={output / 'objects'}",
         *extra_settings,
@@ -183,6 +187,9 @@ def build(apple, sdk, output, diagnose=False, overlay=None):
             print(f"{target}: xcodebuild exited with {result.returncode}", flush=True)
             continue
         product, = (path for path in (output / "products").rglob(target) if path.is_file())
+        # Public Xcode 16 rejects ad-hoc signing during iphoneos xcodebuild;
+        # apply and strictly verify an ad-hoc signature explicitly post-build.
+        subprocess.run(["codesign", "--force", "--sign", "-", product], check=True)
         products[target] = inspect_product(product, kind)
         subprocess.run(["codesign", "--verify", "--strict", product], check=True)
     if failed_targets:
