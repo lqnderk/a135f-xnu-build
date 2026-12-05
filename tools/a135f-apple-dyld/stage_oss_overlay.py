@@ -167,6 +167,8 @@ def main():
         ("bsd/net", "net", False),
         ("bsd/netinet", "netinet", False),
         ("bsd/bsm", "bsm", False),
+        ("bsd/machine", "machine", False),
+        ("bsd/arm", "arm", False),
         ("osfmk/machine", "machine", False),
         ("osfmk/arm", "arm", False),
         ("osfmk/arm64", "arm64", False),
@@ -230,6 +232,8 @@ def main():
     # - mach/thread_switch.h (SWITCH_OPTION_OSLOCK_DEPRESS for libplatform)
     # - mach/thread_policy.h (thread_qos_t / THREAD_QOS_* for libpthread)
     # - mach/message.h (mach_msg2 / MACH64_SEND_KOBJECT_CALL for Libsyscall)
+    # - mach/mach_traps.h (semaphore_*_trap prototypes for Libsyscall/mach/semaphore.c)
+    # - mach/semaphore.h (SEMAPHORE_* private flags for Libsyscall)
     for force_rel in (
         "sys/attr.h",
         "sys/dirent.h",
@@ -237,6 +241,8 @@ def main():
         "mach/thread_switch.h",
         "mach/thread_policy.h",
         "mach/message.h",
+        "mach/mach_traps.h",
+        "mach/semaphore.h",
     ):
         src_h = priv_hdrs / force_rel
         if src_h.is_file():
