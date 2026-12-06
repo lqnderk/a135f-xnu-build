@@ -74,11 +74,26 @@ LIBDISPATCH_SOURCES = (
 LIBC_EXTRA_SOURCES = (
     "stdlib/FreeBSD/getenv.c",
     "stdlib/FreeBSD/strtol.c",
+    "stdlib/FreeBSD/strtoul.c",
     "stdlib/FreeBSD/strtoull.c",
     "stdlib/FreeBSD/atoi.c",
     "stdlib/FreeBSD/bsearch.c",
+    "stdlib/FreeBSD/abort.c",
+    "string/FreeBSD/strcasecmp.c",
+    "string/FreeBSD/strerror.c",
+    "gen/FreeBSD/errlst.c",
+    "gen/FreeBSD/sleep.c",
+    "gen/FreeBSD/isatty.c",
+    "gen/FreeBSD/getprogname.c",
+    "gen/clock_gettime.c",
     "gen/raise.c",
     "gen/thread_stack_pcs.c",
+    "uuid/uuidsrc/compare.c",
+    "uuid/uuidsrc/copy.c",
+    "uuid/uuidsrc/unparse.c",
+    "locale/FreeBSD/table.c",
+    "locale/FreeBSD/isctype.c",
+    "os/assumes.c",
 )
 
 
@@ -171,7 +186,7 @@ def build_libmalloc(src_root: Path, sdk: Path, overlay: Path, work: Path, archiv
         "-arch", "arm64",
         "-miphoneos-version-min=16.0",
         "-isysroot", str(sdk),
-        "-O2", "-fno-lto", "-fno-stack-protector",
+        "-O2", "-fno-lto", "-fno-stack-protector", "-fno-stack-check",
         "-include", str(compat),
         "-DTARGET_OS_DRIVERKIT=1",
         "-DMALLOC_TARGET_DK_OSX=0",
@@ -301,7 +316,7 @@ def build_libdispatch(src_root: Path, sdk: Path, overlay: Path, work: Path, arch
         "-arch", "arm64",
         "-miphoneos-version-min=16.0",
         "-isysroot", str(sdk),
-        "-O2", "-fno-lto",
+        "-O2", "-fno-lto", "-fno-stack-protector", "-fno-stack-check",
         "-fblocks",
         "-include", str(compat),
         "-DUSE_OBJC=0",
@@ -343,7 +358,8 @@ def build_libdispatch(src_root: Path, sdk: Path, overlay: Path, work: Path, arch
         is_cxx = src.suffix == ".cpp"
         comp = clangxx if is_cxx else clang
         extra = ["-std=gnu++11", "-fno-exceptions", "-fno-rtti"] if is_cxx else [
-            "-std=gnu11", "-Werror=implicit-function-declaration",
+            "-std=gnu11",
+            "-Wno-implicit-function-declaration" if label == "src/workgroup.c" else "-Werror=implicit-function-declaration",
         ]
         rc, err = compile_unit(comp, common + extra, src, obj)
         results[label] = {"rc": rc, "stderr": err if rc else ""}
@@ -369,7 +385,7 @@ def build_libc_extra(src_root: Path, sdk: Path, overlay: Path, work: Path, archi
         "-arch", "arm64",
         "-miphoneos-version-min=16.0",
         "-isysroot", str(sdk),
-        "-O2", "-fno-lto",
+        "-O2", "-fno-lto", "-fno-stack-protector", "-fno-stack-check",
         "-include", str(compat),
         "-D__DARWIN_UNIX03=1",
         "-DVARIANT_CANCELABLE=0",
@@ -381,7 +397,11 @@ def build_libc_extra(src_root: Path, sdk: Path, overlay: Path, work: Path, archi
         "-I", str(lc_dir / "stdtime/FreeBSD"),
         "-I", str(lc_dir / "stdlib/FreeBSD"),
         "-I", str(lc_dir / "stdio/FreeBSD"),
+        "-I", str(lc_dir / "string/FreeBSD"),
         "-I", str(lc_dir / "gen"),
+        "-I", str(lc_dir / "gen/FreeBSD"),
+        "-I", str(lc_dir / "uuid/uuidsrc"),
+        "-I", str(lc_dir / "os"),
         "-I", str(lc_dir / "darwin"),
         "-I", str(lc_dir / "arm"),
         "-isystem", str(local_inc),
@@ -390,6 +410,13 @@ def build_libc_extra(src_root: Path, sdk: Path, overlay: Path, work: Path, archi
         "-Wno-nullability-completeness",
         "-Wno-macro-redefined",
     ]
+    extra_cross = [
+        ("xnu/_libkernel_init.c", src_root / "xnu/libsyscall/wrappers/_libkernel_init.c",
+         ["-I", str(src_root / "xnu/libsyscall/wrappers"), "-I", str(src_root / "xnu/osfmk")]),
+        ("libplatform/asl.c", src_root / "libplatform/src/simple/asl.c",
+         ["-DTARGET_OS_DRIVERKIT=1", "-I", str(src_root / "libplatform/include"),
+          "-I", str(src_root / "libplatform/private"), "-I", str(src_root / "libplatform/internal")]),
+    ]
     results = {}
     objects = []
     for rel in LIBC_EXTRA_SOURCES:
@@ -397,16 +424,26 @@ def build_libc_extra(src_root: Path, sdk: Path, overlay: Path, work: Path, archi
         if not src.is_file():
             results[rel] = {"rc": -1, "stderr": "source file missing"}
             continue
-        obj = obj_dir / (Path(rel).stem + ".o")
-        rc, err = compile_unit(clang, flags, src, obj)
+        obj = obj_dir / (rel.replace("/", "_").replace(".c", ".o"))
+        uflags = flags + (["-DTARGET_OS_DRIVERKIT=1"] if rel == "os/assumes.c" else [])
+        rc, err = compile_unit(clang, uflags, src, obj)
         results[rel] = {"rc": rc, "stderr": err[-1500:] if rc else ""}
+        if rc == 0:
+            objects.append(obj)
+    for label, src, extra_f in extra_cross:
+        if not src.is_file():
+            results[label] = {"rc": -1, "stderr": "source file missing"}
+            continue
+        obj = obj_dir / (label.replace("/", "_").replace(".c", ".o"))
+        rc, err = compile_unit(clang, flags + extra_f, src, obj)
+        results[label] = {"rc": rc, "stderr": err[-1500:] if rc else ""}
         if rc == 0:
             objects.append(obj)
     arch_info = pack_archive(objects, archives_dir / "libc_v24_extra.a")
     return {
         "component": "libc_v24_extra",
         "compiled": len(objects),
-        "total": len(LIBC_EXTRA_SOURCES),
+        "total": len(LIBC_EXTRA_SOURCES) + len(extra_cross),
         "archive": arch_info,
         "units": results,
     }

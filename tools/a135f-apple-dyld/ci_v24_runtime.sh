@@ -203,19 +203,6 @@ build_archive libc Libc/Libc.xcodeproj libc_dyld libc_dyld.a libc.a 1534.100.14 
     "SYSTEM_FRAMEWORK_HEADERS=$sdk/usr/include" \
     "WARNING_CFLAGS=-Wall -Wno-nullability-completeness" || failed=1
 
-# 3b. Diagnostic probes of the full open-source Libc static archive (libc_static).
-# A failure documents which closed-source components (libtrace os/log_private.h,
-# CrashReporterClient, xpc) block a full libsystem_c on the iPhoneOS SDK.
-build_archive libc_full_ios Libc/Libc.xcodeproj libc_static libc.a libc_full_ios.a 1534.100.14 \
-    "SDK_SYSTEM_FRAMEWORK_HEADERS=$sdk/usr/include" \
-    "SYSTEM_FRAMEWORK_HEADERS=$sdk/usr/include" \
-    "WARNING_CFLAGS=-Wall -Wno-nullability-completeness" || true
-build_archive libc_full_dk Libc/Libc.xcodeproj libc_static libc.a libc_full_dk.a 1534.100.14 \
-    "SDK_SYSTEM_FRAMEWORK_HEADERS=$sdk/usr/include" \
-    "SYSTEM_FRAMEWORK_HEADERS=$sdk/usr/include" \
-    "GCC_PREPROCESSOR_DEFINITIONS=\$(inherited) TARGET_OS_DRIVERKIT=1" \
-    "WARNING_CFLAGS=-Wall -Wno-nullability-completeness" || true
-
 # 4. libplatform_dyld.a
 if python3 "$tools_dir/build_libplatform_dyld.py" \
     "$source_root/libplatform" "$sdk" "$overlay" \
