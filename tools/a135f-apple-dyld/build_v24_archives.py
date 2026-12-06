@@ -342,14 +342,11 @@ def build_libdispatch(src_root: Path, sdk: Path, overlay: Path, work: Path, arch
         obj = obj_dir / (label.replace("/", "_").replace(".cpp", "").replace(".c", "") + ".o")
         is_cxx = src.suffix == ".cpp"
         comp = clangxx if is_cxx else clang
-        extra = ["-std=gnu++11", "-fno-exceptions", "-fno-rtti"] if is_cxx else ["-std=gnu11"]
-        if label == "src/workgroup.c":
-            # work_interval_instance_* have no open declaration/definition in
-            # xnu-8796.141.3. Emit honest undefined references (listed by the
-            # symbol audit) instead of fabricating stubs.
-            extra = extra + ["-Wno-error=implicit-function-declaration"]
+        extra = ["-std=gnu++11", "-fno-exceptions", "-fno-rtti"] if is_cxx else [
+            "-std=gnu11", "-Werror=implicit-function-declaration",
+        ]
         rc, err = compile_unit(comp, common + extra, src, obj)
-        results[label] = {"rc": rc, "stderr": err[-2000:] if rc else ""}
+        results[label] = {"rc": rc, "stderr": err if rc else ""}
         if rc == 0:
             objects.append(obj)
     arch_info = pack_archive(objects, archives_dir / "libdispatch.a")
