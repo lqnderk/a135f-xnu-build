@@ -1,0 +1,247 @@
+--- a/iokit/KernelConfigTables.cpp
++++ b/iokit/KernelConfigTables.cpp
+@@ -70,6 +70,13 @@
+     "     'IOProviderClass' = IOResources;"
+     "     'IOMatchCategory' = IOCoreSurfaceRoot;"
+     "   },"
++#if defined(ARM64_BOARD_CONFIG_A135F)
++    "   {"
++    "     'IOClass'         = A135FBlit;"
++    "     'IOProviderClass' = IOResources;"
++    "     'IOMatchCategory' = A135FBlit;"
++    "   },"
++#endif
+     "   {"
+     "     'IOClass'         = AppleCLCD;"
+     "     'IOProviderClass' = IOPlatformDevice;"
+--- a/iokit/conf/files.arm64
++++ b/iokit/conf/files.arm64
+@@ -15,6 +15,7 @@
+ iokit/Kernel/arm/SweetWatchdog.cpp                               optional iokitcpp
+ iokit/Kernel/arm/SweetSurface.cpp                                optional iokitcpp
+ iokit/Kernel/arm/SweetFramebuffer.cpp                            optional iokitcpp
++iokit/Kernel/arm/A135FBlit.cpp                                    optional iokitcpp
+ iokit/Kernel/arm/SweetBattery.cpp                                optional iokitcpp
+ iokit/Kernel/arm/hid/SweetHID.cpp                                optional iokitcpp
+ iokit/Kernel/arm/hid/IOHIDEvent.cpp                              optional iokitcpp
+--- /dev/null
++++ b/iokit/Kernel/arm/A135FBlit.cpp
+@@ -0,0 +1,147 @@
++#include <pexpert/pexpert.h>
++
++#if defined(ARM64_BOARD_CONFIG_A135F)
++#include <IOKit/IOLib.h>
++#include <IOKit/IOKitKeys.h>
++#include <IOKit/IOLocks.h>
++#include <IOKit/IOService.h>
++#include <IOKit/IOUserClient.h>
++#include <arm64/sweet_early.h>
++#include <kern/task.h>
++#include <sys/proc.h>
++
++#include "a135f_framebuffer.h"
++#include "fb_blit.h"
++
++class A135FBlit : public IOService {
++    OSDeclareDefaultStructors(A135FBlit);
++
++    IOLock *lock;
++
++public:
++    bool start(IOService *provider) APPLE_KEXT_OVERRIDE;
++    void free() APPLE_KEXT_OVERRIDE;
++    IOReturn newUserClient(task_t task, void *security, UInt32 type,
++        OSDictionary *properties, IOUserClient **client) APPLE_KEXT_OVERRIDE;
++    IOReturn present(const struct fb_blit_request *request);
++};
++
++class A135FBlitClient : public IOUserClient {
++    OSDeclareDefaultStructors(A135FBlitClient);
++
++    task_t owner;
++
++public:
++    bool initWithTask(task_t task, void *security, UInt32 type,
++        OSDictionary *properties) APPLE_KEXT_OVERRIDE;
++    IOReturn clientClose() APPLE_KEXT_OVERRIDE;
++    IOReturn externalMethod(uint32_t selector, IOExternalMethodArguments *args,
++        IOExternalMethodDispatch *, OSObject *, void *) APPLE_KEXT_OVERRIDE;
++};
++
++OSDefineMetaClassAndStructors(A135FBlit, IOService);
++OSDefineMetaClassAndStructors(A135FBlitClient, IOUserClient);
++
++bool
++A135FBlit::start(IOService *provider)
++{
++    int enabled = 0;
++    if (!PE_parse_boot_argn("a135f_fb_blit", &enabled, sizeof(enabled)) ||
++        enabled != 1 || a135f_early_fb == nullptr || !IOService::start(provider)) {
++        return false;
++    }
++    lock = IOLockAlloc();
++    if (lock == nullptr || !setProperty(kIOUserClientClassKey, "A135FBlitClient")) {
++        return false;
++    }
++    registerService();
++    return true;
++}
++
++void
++A135FBlit::free()
++{
++    if (lock != nullptr) IOLockFree(lock);
++    IOService::free();
++}
++
++IOReturn
++A135FBlit::newUserClient(task_t task, void *security, UInt32 type,
++    OSDictionary *properties, IOUserClient **client)
++{
++    if (task != current_task() || proc_selfpid() != 1) return kIOReturnNotPrivileged;
++    if (type != 0) return kIOReturnBadArgument;
++    return IOService::newUserClient(task, security, type, properties, client);
++}
++
++IOReturn
++A135FBlit::present(const struct fb_blit_request *request)
++{
++    IOLockLock(lock);
++    volatile uint32_t *const scanout = a135f_early_fb;
++    if (scanout != nullptr) {
++        fb_blit_copy(scanout, A135F_FB_WIDTH, request);
++        __asm__ volatile("dsb sy" ::: "memory");
++    }
++    IOLockUnlock(lock);
++    return scanout != nullptr ? kIOReturnSuccess : kIOReturnNotReady;
++}
++
++bool
++A135FBlitClient::initWithTask(task_t task, void *security, UInt32 type,
++    OSDictionary *properties)
++{
++    if (type != 0 || task != current_task() || proc_selfpid() != 1) {
++        return false;
++    }
++    if (!IOUserClient::initWithTask(task, security, type, properties)) {
++        return false;
++    }
++    if (!setProperty(kIOUserClientDefaultLockingKey, true) ||
++        !setProperty(kIOUserClientDefaultLockingSetPropertiesKey, true) ||
++        !setProperty(kIOUserClientDefaultLockingSingleThreadExternalMethodKey, true)) {
++        return false;
++    }
++    owner = task;
++    return true;
++}
++
++IOReturn
++A135FBlitClient::clientClose()
++{
++    terminate();
++    return kIOReturnSuccess;
++}
++
++IOReturn
++A135FBlitClient::externalMethod(uint32_t selector, IOExternalMethodArguments *args,
++    IOExternalMethodDispatch *, OSObject *, void *)
++{
++    if (current_task() != owner || proc_selfpid() != 1) {
++        return kIOReturnNotPrivileged;
++    }
++    if (selector != 0) return kIOReturnUnsupported;
++    if (args == nullptr || args->asyncWakePort || args->asyncReferenceCount ||
++        args->scalarInputCount || args->scalarOutputCount ||
++        args->structureOutputSize || args->structureInputDescriptor != nullptr ||
++        args->structureOutputDescriptor != nullptr || args->structureInput == nullptr ||
++        args->structureInputSize < offsetof(struct fb_blit_request, pixels) ||
++        args->structureInputSize > sizeof(struct fb_blit_request)) {
++        return kIOReturnBadArgument;
++    }
++    A135FBlit *device = OSDynamicCast(A135FBlit, getProvider());
++    if (device == nullptr || isInactive()) return kIOReturnNotReady;
++
++    /* IOKit has copied the inline request from EL0. Snapshot it before drawing. */
++    const size_t bytes = args->structureInputSize;
++    auto *request = static_cast<struct fb_blit_request *>(
++        IOMallocData(sizeof(struct fb_blit_request)));
++    if (request == nullptr) return kIOReturnNoMemory;
++    memcpy(request, args->structureInput, bytes);
++    IOReturn result = kIOReturnBadArgument;
++    if (fb_blit_valid(request, bytes, A135F_FB_WIDTH, A135F_FB_HEIGHT)) {
++        result = device->present(request);
++    }
++    IOFreeData(request, sizeof(*request));
++    return result;
++}
+--- /dev/null
++++ b/iokit/Kernel/arm/fb_blit.h
+@@ -0,0 +1,53 @@
++#ifndef A135F_FB_BLIT_H
++#define A135F_FB_BLIT_H
++
++#include <stddef.h>
++#include <stdint.h>
++
++/* Versioned, inline-only IOKit method. Pixels are packed 32-bit scanout words. */
++#define FB_BLIT_MAX_PIXELS 960u
++
++struct fb_blit_request {
++    uint32_t version;
++    uint32_t x;
++    uint32_t y;
++    uint32_t width;
++    uint32_t height;
++    uint32_t stride_bytes;
++    uint32_t pixels[FB_BLIT_MAX_PIXELS];
++};
++
++static inline int
++fb_blit_valid(const struct fb_blit_request *request, size_t bytes,
++    uint32_t screen_width, uint32_t screen_height)
++{
++    const size_t header = offsetof(struct fb_blit_request, pixels);
++    if (bytes < header || bytes > sizeof(*request) || request->version != 1 ||
++        request->width == 0 || request->height == 0 ||
++        request->width > FB_BLIT_MAX_PIXELS ||
++        request->height > FB_BLIT_MAX_PIXELS / request->width ||
++        request->width > screen_width || request->height > screen_height ||
++        request->x > screen_width - request->width ||
++        request->y > screen_height - request->height) {
++        return 0;
++    }
++    const size_t row_bytes = (size_t)request->width * sizeof(request->pixels[0]);
++    return request->stride_bytes == row_bytes &&
++        bytes - header == row_bytes * request->height;
++}
++
++static inline void
++fb_blit_copy(volatile uint32_t *screen, uint32_t screen_width,
++    const struct fb_blit_request *request)
++{
++    for (uint32_t y = 0; y < request->height; ++y) {
++        volatile uint32_t *row = screen +
++            (size_t)(request->y + y) * screen_width + request->x;
++        const uint32_t *pixels = request->pixels + y * request->width;
++        for (uint32_t x = 0; x < request->width; ++x) {
++            row[x] = pixels[x];
++        }
++    }
++}
++
++#endif
+--- /dev/null
++++ b/iokit/Kernel/arm/a135f_framebuffer.h
+@@ -0,0 +1,12 @@
++#ifndef A135F_FRAMEBUFFER_H
++#define A135F_FRAMEBUFFER_H
++
++#define A135F_FB_RESERVED_BASE 0xf9800000ULL
++#define A135F_FB_RESERVED_SIZE 0x023d2000ULL
++#define A135F_FB_SCANOUT 0xfa000000ULL
++#define A135F_FB_LIVE_RESERVED_SIZE 0x00d00000ULL
++#define A135F_FB_WIDTH 1080u
++#define A135F_FB_HEIGHT 2408u
++#define A135F_FB_BYTES (A135F_FB_WIDTH * A135F_FB_HEIGHT * 4u)
++
++#endif
