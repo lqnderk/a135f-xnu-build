@@ -51,6 +51,18 @@ def stage(donor, builder):
     if not contents.count(old) and new not in contents:
         raise ValueError('Could not locate the libfirehose architecture settings in build.sh')
     patched = contents.replace(old, new)
+    # The CI image pins DEVELOPER_DIR to a preinstalled Xcode. Only install
+    # xcodes when the upstream builder actually has to install Xcode.
+    eager_check = b' || [ ! -x "$(command -v xcodes)" ]'
+    eager_install = b'brew install jq gum xcodes bash cmake ninja'
+    xcode_install = b'        running "Installing XCode"\n'
+    lazy_install = xcode_install + b'        if [ ! -x "$(command -v xcodes)" ]; then brew install xcodes; fi\n'
+    if lazy_install not in patched:
+        if any(patched.count(text) != 1 for text in (eager_check, eager_install, xcode_install)):
+            raise ValueError('Could not locate pinned Xcode dependency installation')
+        patched = patched.replace(eager_check, b'', 1)
+        patched = patched.replace(eager_install, b'brew install jq gum bash cmake ninja', 1)
+        patched = patched.replace(xcode_install, lazy_install, 1)
     anchor = b'        cd "${WORK_DIR}"\n    fi\n}\n\nbuild_bootstrap_cmds()'
     profile_config = b'''        if [ "$MACHINE_CONFIG" = A135F ]; then
             test -f osfmk/arm64/a135f_uart.h || { echo 'A135F patch was skipped' >&2; exit 1; }
